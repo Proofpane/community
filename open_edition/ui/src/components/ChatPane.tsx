@@ -24,11 +24,11 @@ import { useSlashMenu } from "./SlashMenu";
 import { CameBack, TakenLine, useActs, type Acts } from "./Acting";
 import { confirmPresence } from "../presence";
 
-type Item =
+export type Item =
   | { type: "user"; seq: number; text: string }
   | { type: "text"; seq: number; text: string }
   | { type: "tool"; seq: number; id: string; name: string; summary: string; end?: { error: boolean; summary: string }; ask?: Extract<Item, { type: "ask" }> }
-  | { type: "ask"; seq: number; id: string; name: string; summary: string; forSession: boolean; decision?: string }
+  | { type: "ask"; seq: number; id: string; name: string; summary: string; forSession: boolean; decision?: string; ended?: boolean }
   | { type: "result"; seq: number; cost: number | null; ms?: number; turns?: number; error: boolean }
   | { type: "error"; seq: number; text: string }
   | { type: "note"; seq: number; text: string }
@@ -73,7 +73,10 @@ export function fold(events: ChatEvent[]): Item[] {
       }
       case "answered": {
         const a = asks.get(s(e.id));
-        if (a) a.decision = s(e.decision);
+        // `ended`: the chat answered its own ask because the process waiting on it ended (chat.py, ENDED). The
+        // decision itself is "stop", so a page built before this field existed labels it Denied rather than the
+        // "Allowed once" any word it did not know would have fallen through to.
+        if (a) { a.decision = s(e.decision); if (e.ended === true) a.ended = true; }
         break;
       }
       case "result":
@@ -349,6 +352,17 @@ export function caretAtTheEnd() {
 
 const DECIDED: Record<string, string> = { allow: "allowed once", allow_session: "allowed for this session", deny: "denied", stop: "stopped" };
 
+/** What a decided ask says it was. An ask the chat answered itself because the process waiting on it ended
+ *  (chat.py, ENDED) says so in its own words: its decision is "stop", which without this would read as a turn
+ *  the person stopped. Exported because what this returns is the one sentence this change puts in front of a
+ *  person, and a test pins it rather than a comment claiming it. */
+export function askDecision(it: { decision?: string; ended?: boolean }): string {
+  if (it.ended) return "Ended unanswered";
+  if (it.decision === "deny" || it.decision === "stop") return "Denied";
+  if (it.decision === "allow_session") return "Allowed for this session";
+  return "Allowed once";
+}
+
 /** The key a chat's tool ask is answered by, here and in Approvals (Acting.tsx): one press of it for the page. */
 export const chatAskKey = (chat: string, ask: string) => `chat:${chat}:${ask}`;
 
@@ -364,7 +378,7 @@ function AskCard({ it, onAnswer, acts, chat }: { it: Extract<Item, { type: "ask"
       <div className="mb-1.5 flex items-center gap-2 text-[12.5px]">
         <ShieldAlert size={14} className={it.decision ? "text-muted" : "text-wait"} />
         <span className="font-medium">{it.decision ? "Asked to use" : "Claude wants to use"} <span className="font-mono">{it.name}</span></span>
-        {it.decision && <span className="ml-auto text-[11.5px] text-muted">{it.decision === "deny" || it.decision === "stop" ? "Denied" : it.decision === "allow_session" ? "Allowed for this session" : "Allowed once"}</span>}
+        {it.decision && <span className="ml-auto text-[11.5px] text-muted">{askDecision(it)}</span>}
       </div>
       <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bg px-3 py-2 font-mono text-[12px] text-fg-dim">{it.summary}</pre>
       {!it.decision && (
@@ -400,7 +414,7 @@ function ToolRow({ it, onAnswer, acts, chat }: { it: Extract<Item, { type: "tool
         <span className={`min-w-0 flex-1 text-muted ${open ? "whitespace-pre-wrap break-all" : "truncate"}`}>{it.summary}</span>
         {it.ask?.decision && (
           <span className={`flex-none font-sans text-[11px] ${it.ask.decision === "deny" || it.ask.decision === "stop" ? "text-fail" : "text-faint"}`}>
-            {DECIDED[it.ask.decision] || it.ask.decision}
+            {it.ask.ended ? "ended unanswered" : DECIDED[it.ask.decision] || it.ask.decision}
           </span>
         )}
       </button>

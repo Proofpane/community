@@ -5,7 +5,8 @@ through RiskTerms.tsx, which the teammate track's parts use too; the teammate tr
 from text(13) with an offer and a custody request.
 
 A text: {"point", "title", "design": [{"case", "text"}], "quotations": [{"id", "case",
-"source", "section", "address", "source_date", "read_on", "words", "unread"}], "unread", "digest"}. A quotation not
+"source", "section", "address", "source_date", "read_on", "words", "unread"}], "unread", "digest", "cuts": [{"case",
+"name", "text"}]}. A quotation not
 read for a release has "words" null and "unread" the words that say so and where it is, and its text's "unread" is
 true; as built, every quotation was read. The data-use clauses are
 the two quotations of DATA_USE_IDS, which every text of DATA_USE_POINTS carries. A part whose "case" is not null is
@@ -22,6 +23,13 @@ deleted", "for 1 day ..." for one, or "for good"); "{owner}" and "{home_group}",
 which the teammate track's routes fill in `terms`. The digest is task_shapes.tagged_digest(TEXT_TAG, the RFC 8785 bytes,
 proofpane_core.canonical.canonicalize, of the text without its "digest", the placeholders as written), so it changes
 with the words, their sources and their dates, and not with a deployment's operator or keeping.
+
+A text's cuts (CUTS) are the parts of its own words that the page keeps in sight where it shows a cut of the text and
+opens the whole at a tap, the person's control working either way: each is word for word inside one of the text's own
+parts, of the cut's case or of none, and holds no placeholder. A point with none is opened whole, as before; point 16,
+whose close is the whole text's, has none. They are no part of the digest, which is over the words they are cut from;
+which words a cut keeps is pinned in tests/test_risk_texts.py, and the release check names a cut that is no longer in
+its text.
 
 Four parts are worded here, not taken from the design's quotation marks, and are still served in "design", which the
 page marks as the design's: the design's teammate notice in point 13, turned to the teammate who reads it there (its
@@ -75,7 +83,7 @@ OPERATOR_SETTING = "OPEN_EDITION_OPERATOR"
 
 # ---- the quotations -------------------------------------------------------------------------------------------------
 #
-# Each as read at its address on 2026-11-27, the curly apostrophes made straight.
+# Each as read at its address on 2026-12-09, the curly apostrophes made straight.
 # Each is read again before a release and then carries that date (read_on), which the release check holds against the
 # release's date. A clause that cannot be read for a release has no words, its read_on and source_date None, and in
 # unread words that say it was not read for this release, and where it is. Nothing here builds such words, so nothing
@@ -84,7 +92,7 @@ OPERATOR_SETTING = "OPEN_EDITION_OPERATOR"
 # (every clause read, the organisation notice's words on training set from the data-use clauses, the release check
 # passing for the day of the reading): a new reading changes those copies, and rewrites those tests, too.
 
-READ_ON = "2026-11-27"
+READ_ON = "2026-12-09"
 CONSUMER_TERMS = "https://www.anthropic.com/legal/consumer-terms"
 COMMERCIAL_TERMS = "https://www.anthropic.com/legal/commercial-terms"
 CLAUDE_CODE_LEGAL = "https://code.claude.com/docs/en/legal-and-compliance"
@@ -465,6 +473,67 @@ POINTS = {
          "quotations": _q(_RELAY_QUOTED, "other_account") + _q(_ORGANISATION_QUOTED, "other_group")},
 }
 
+# ---- the cuts -------------------------------------------------------------------------------------------------------
+#
+# For a point, each cut as (case, name, words): the words the page keeps in sight where it shows a cut of the text,
+# the whole text one tap away (the design docs/handoff/open-edition/design-manager-flow.md, section 4, as ruled at
+# 12:48 UTC on 2026-11-29: a decision may be taken with the cut in sight; what a signature or an approval covers is
+# never cut; point 16 stays whole). A cut is the text's own words in their order, nothing added, true read alone: a
+# whole sentence, or a clause to its own stop. Its case is the part's it is cut from, None for a part always shown.
+CUTS = {
+    2: ((None, "several", "Nothing of Anthropic's that was read allows using several of your own accounts in turn to "
+                          "go past one account's limits"),),
+    6: ((None, "own", "Use only your own accounts here, never a colleague's."),),
+    7: ((None, "whole", UNWATCHED),),
+    10: ((None, "exposed", "A key kept in the workspace is exposed to runs"),
+         (None, "limit", "Set a spending limit for this key at Anthropic.")),
+    11: ((None, "hard", "the key's own spending limit at its provider is the hard one"),
+         ("other_vendor", "vendor", "The task's code and text go to that vendor, whose terms were not read for "
+                                    "this.")),
+    12: ((None, "theirs", "The task runs on your teammate's own agent and account, which they chose"),
+         (None, "code", "Your code goes to your teammate's agent and to an account of theirs, under that account's "
+                        "terms")),
+    17: ((None, "conversation", "It gets none of this session's conversation"),
+         ("other_account", "several", "Nothing of Anthropic's that was read allows using several of your own "
+                                      "accounts in turn to go past one account's limits"),
+         ("other_account", "choice", "Continuing a session on another of your accounts is your choice."),
+         ("other_group", "into", "Work on a Team or Enterprise seat goes into that organisation, under its agreement "
+                                 "with Anthropic; work from such a seat taken to a personal account leaves it."),
+         ("other_group", "training", "As this notice reads the two, a crossing onto a personal plan may put work "
+                                     "started under the commercial terms where Anthropic may use it to train its "
+                                     "models."),
+         ("codex", "whole", CODEX)),
+}
+_PLACEHOLDER = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
+
+
+def _cuts(point) -> list:
+    """Point `point`'s cuts as the page is given them, in CUTS' order: [{"case", "name", "text"}]; none for a point
+    CUTS does not name."""
+    return [{"case": case, "name": name, "text": words} for case, name, words in CUTS.get(point, ())]
+
+
+def cut_problems(point) -> list:
+    """What is wrong with point `point`'s cuts, one line each, none when all hold: a cut that is not word for word
+    inside one of the point's own parts of its case or of no case, one that holds a placeholder, one that is empty,
+    and a name used twice under one case."""
+    problems, seen = [], set()
+    parts = POINTS[point]["design"] if point in POINTS else []
+    for case, name, words in CUTS.get(point, ()):
+        where = f"point {point}, cut {name!r}" + (f" (case {case})" if case is not None else "")
+        if (case, name) in seen:
+            problems.append(f"{where}: named twice")
+        seen.add((case, name))
+        if not words or not words.strip():
+            problems.append(f"{where}: is empty")
+            continue
+        if _PLACEHOLDER.search(words):
+            problems.append(f"{where}: holds a placeholder")
+        if not any(words in text for part_case, text in parts if part_case in (None, case)):
+            problems.append(f"{where}: is not word for word in its text's own words")
+    return problems
+
+
 # ---- the texts ------------------------------------------------------------------------------------------------------
 
 _FILLED = re.compile(r"\{(operator|record_keeping)\}")
@@ -519,6 +588,8 @@ def _filled(raw, operator_line, keeping):
 
     out = dict(raw, digest=_digest(raw))
     out["design"] = [dict(part, text=_FILLED.sub(fill, part["text"])) for part in raw["design"]]
+    # the cuts after the digest: they are parts of the words it is over, and hold no placeholder to fill
+    out["cuts"] = _cuts(raw["point"])
     return out
 
 
@@ -557,7 +628,8 @@ def release_check(release_date) -> list:
     nor unread, one not read (its unread not None, an empty mark among them, as its text's unread counts it), a text
     whose unread is true, a text whose own words still hold the organisation notice's default words
     (DEFAULT_NOTICE_MARKS, each mark it holds named, on a line of its own), a text of DATA_USE_POINTS without both
-    quotations of DATA_USE_IDS, and a point of RISK_POINTS with no text. An empty list when there is none; ValueError
+    quotations of DATA_USE_IDS, a cut that is no longer word for word in its text (cut_problems), and a point of
+    RISK_POINTS with no text. An empty list when there is none; ValueError
     for a release's date that is not an ISO date. It reads the texts with their placeholders as written, so neither the
     operator nor the record's keeping, deployment settings, changes what it finds."""
     release = _date(release_date)
@@ -599,6 +671,7 @@ def release_check(release_date) -> list:
             for qid in DATA_USE_IDS:
                 if qid not in carried:
                     problems.append(f"point {point}: lacks the data-use clause {qid}")
+        problems.extend(cut_problems(point))
     return problems
 
 

@@ -44,10 +44,16 @@ export function Logo({ size = 18 }: { size?: number }) {
   );
 }
 
+/** The Manager's state in the bar, as its panel says it. */
+const MANAGER_STATE = { off: "Off", on: "On", stopped: "Stopped" } as const;
+
 export function TitleBar(props: {
   /** the workspace's state; null while it is read, false where the deployment gives the account none */
   workspace: WorkspaceStatus | null | false;
   pendingApprovals: number;
+  /** the Manager, once one is set: its name and state stand in the bar, and open its switches (On, Off, Stop, End
+   *  all, its account and its settings: path/ManagerSwitches.tsx) */
+  manager?: { state: "off" | "on" | "stopped"; onOpen: () => void };
   spentTodayUsd?: number;
   account?: string;
   onSearch: () => void;
@@ -90,7 +96,9 @@ export function TitleBar(props: {
           <Menu size={17} />
         </button>
       )}
-      <div className="flex flex-none items-center gap-2 sm:pr-2">
+      {/* on a phone the Manager's button, once one is set, stands where the mark stood: the bar holds both only on
+          a wider screen */}
+      <div className={`flex-none items-center gap-2 sm:flex sm:pr-2 ${props.manager ? "hidden" : "flex"}`}>
         <Logo />
         <span className="hidden text-[13.5px] font-semibold tracking-tight sm:inline">Proofpane</span>
         <span className="hidden rounded border border-line-strong px-1.5 text-[10.5px] font-medium text-muted sm:inline">Community</span>
@@ -107,6 +115,17 @@ export function TitleBar(props: {
         <span className="flex-1 truncate">Search sessions, files, commands</span>
         <Kbd>⌘K</Kbd>
       </button>
+
+      {props.manager && (
+        <button className="touch-target flex flex-none items-center gap-1.5 rounded-md px-1.5 text-[12.5px] hover:bg-hover"
+          onClick={props.manager.onOpen} aria-haspopup="dialog" title="The Manager: its switches and settings"
+          aria-label={`The Manager, ${MANAGER_STATE[props.manager.state].toLowerCase()}: its switches and settings`}>
+          <Bot size={15} className="text-accent" aria-hidden />
+          <span className="hidden font-semibold sm:inline">Manager</span>
+          <span className={`dot ${props.manager.state === "on" ? "bg-done" : props.manager.state === "stopped" ? "bg-fail" : "bg-line-strong"}`} aria-hidden />
+          <span className="hidden text-[12px] text-muted sm:inline">{MANAGER_STATE[props.manager.state]}</span>
+        </button>
+      )}
 
       <div className="ml-auto flex items-center sm:gap-1 md:ml-0">
         <button className="icon-btn touch-target flex-none md:hidden" onClick={props.onSearch} title="Search" aria-label="Search"><Search size={16} /></button>

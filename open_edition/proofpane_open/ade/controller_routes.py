@@ -17,6 +17,15 @@ serves GET /controller/record and PUT /controller, which the app's sync calls (c
                                                       with its checks and protected paths
     POST   /api/ade/controller/requests/{id}/go       the owner's go on that request's plan (with confirm_plans on)
     POST   /api/ade/controller/requests/{id}/withdraw the owner withdraws a request no plan was taken from
+    POST   /api/ade/controller/requests/{id}/checks   {checks, protected?}: the owner's press attaching checks to a
+                                                      topic not yet planned, which makes a new topic in its place
+    GET    /api/ade/controller/talk?before=N&limit=M  the owner's talk to the Manager, newest first
+    POST   /api/ade/controller/talk                   {text}: a message of the conversation, kept word for word as talk
+    POST   /api/ade/controller/talk/{n}/remove        the owner removes a message: its words go
+    GET    /api/ade/controller/checks                 the checks the owner's page keeps for each repository
+    PUT    /api/ade/controller/checks                 {repo, checks, protected?}: one repository's, none removes them
+    POST   /api/ade/controller/pressed                {seq, words?, text?}: the owner's press making a goal of whole
+                                                      paragraphs of his words in another session (a mirrored note)
     GET    /api/ade/controller/requirements/{id}      one requirement, with its sessions
     POST   /api/ade/controller/requirements/{id}/hold {hold}: held, or released
     POST   /api/ade/controller/requirements/{id}/close {as: done | stopped}
@@ -112,6 +121,31 @@ class RequestIn(BaseModel):
     credential: Optional[dict[str, Any]] = None
 
 
+class TalkChecksIn(BaseModel):
+    """The checks the owner's page keeps for one repository: a key it does not name is refused (422); set_repo_checks
+    holds the checks and paths to their form."""
+    model_config = ConfigDict(extra="forbid")
+    repo: str = Field(max_length=200)
+    checks: Any = None
+    protected: Any = None
+
+
+class AttachIn(BaseModel):
+    """Checks the owner's press attaches to a topic, in a request's form: a key it does not name is refused (422)."""
+    model_config = ConfigDict(extra="forbid")
+    checks: Any = None
+    protected: Any = None
+
+
+class PressIn(BaseModel):
+    """The owner's press that makes a goal of words another session reported: the note, the words chosen from it (whole
+    paragraphs), and for a sealed note the words the page opened."""
+    model_config = ConfigDict(extra="forbid")
+    seq: int
+    words: Optional[str] = Field(default=None, max_length=controller.REQUEST_MAX * 2)
+    text: Optional[str] = Field(default=None, max_length=controller.REQUEST_MAX * 4)
+
+
 class HoldIn(BaseModel):
     hold: bool
 
@@ -180,6 +214,51 @@ def controller_request(body: RequestIn, user=Depends(manager_user)):
         raise controller._error(422, "A request has its words, text.")
     else:
         out = controller.add_request(user, body.text, checks=body.checks, protected=body.protected)
+    _sync_soon(user)
+    return out
+
+
+@router.get("/talk")
+def controller_talk(before: Optional[int] = None, limit: int = controller.TALK_LISTED, user=Depends(manager_user)):
+    return controller.talk_of(user, before, limit)
+
+
+@router.post("/talk")
+def controller_talk_send(body: TextIn, user=Depends(manager_user)):
+    out = controller.add_talk(user, body.text)
+    _sync_soon(user)
+    return out
+
+
+@router.post("/talk/{n}/remove")
+def controller_talk_remove(n: int, user=Depends(manager_user)):
+    out = controller.remove_talk(user, n)
+    _sync_soon(user)
+    return out
+
+
+@router.get("/checks")
+def controller_page_checks(user=Depends(manager_user)):
+    return controller.repo_checks_of(user)
+
+
+@router.put("/checks")
+def controller_page_checks_set(body: TalkChecksIn, user=Depends(manager_user)):
+    out = controller.set_repo_checks(user, body.repo, body.checks, body.protected)
+    _sync_soon(user)
+    return out
+
+
+@router.post("/requests/{request_id}/checks")
+def controller_attach_checks(request_id: str, body: AttachIn, user=Depends(manager_user)):
+    out = controller.attach_checks(user, request_id, body.checks, body.protected)
+    _sync_soon(user)
+    return out
+
+
+@router.post("/pressed")
+def controller_press(body: PressIn, user=Depends(manager_user)):
+    out = controller.press_goal(user, body.seq, body.words, body.text)
     _sync_soon(user)
     return out
 

@@ -1,6 +1,7 @@
 """The workspace's chat with Claude Code (chat.py): the real Claude Agent SDK
 driving a stand-in `claude` that speaks its stream-JSON protocol (chat_stand_in.py), through a real agent."""
 
+import asyncio
 import json
 import os
 import sys
@@ -10,6 +11,7 @@ import time
 import pytest
 
 from proofpane_workspace import chat as chats
+from proofpane_workspace.chat import _last
 from workspace_fixtures import LEAK, SECRET, Agent, make_repo
 
 pytestmark = pytest.mark.skipif(not chats.available(), reason="needs the Claude Agent SDK (requirements.txt)")
@@ -307,6 +309,217 @@ def test_the_log_is_given_a_page_at_a_time(tmp_path):
     # one event larger than the budget is still given, alone, so a page is never stuck
     events, more = chats.read_events(str(path), 0, budget=10)
     assert [e["seq"] for e in events] == [1] and more is True
+
+
+# 4.349: an ask left unanswered when its chat's process ended shows as ended
+#
+# Until this task a chat's log kept such an ask open for ever. The process that was waiting on it is gone - the
+# machine stopped for idleness, or claude ended - so `Chat.pending` is empty and `Chat.answer` refuses the ask
+# ("That question is no longer waiting for an answer."), but nothing says so in the log, and the page folds its
+# cards from the log: an `ask` with no `answered` after it is drawn as waiting, with its buttons. Before 4.348
+# that followed a restart alone; after it, it follows an ask raised at the start of a turn after about an hour and
+# a half on a machine with the half-hour idle exit ours set - 3600 s of CHAT_LIVE_LIMIT, which runs from the TURN's
+# start and not from the ask, plus the idle time. A second or third ask in the same turn is reached sooner, by how
+# far into the turn it was raised, down to the idle time alone.
+
+def _write_log(path, *events):
+    with open(path, "w", encoding="utf-8") as fh:
+        for i, ev in enumerate(events, start=1):
+            fh.write(json.dumps({"time": 0, **ev, "seq": i}) + "\n")
+
+
+def _last_open(path):
+    """The ask ids `_last` reports as open in this log."""
+    return _last(path)[2]
+
+
+def _decisions(path):
+    """(the ask ids in this log, each with what it was answered or None).
+
+    NOT what the page's `fold` does: `fold` attaches an ask to the tool row with the same id and only records a
+    decision for an ask it has already seen. This reads the log's own answers, which is what the chat writes;
+    what the page makes of them is pinned on the page's side (ui/src/logic.test.ts)."""
+    events, _ = chats.read_events(path)
+    asks, answered = [], {}
+    for ev in events:
+        if ev["kind"] == "ask":
+            asks.append(ev["id"])
+        elif ev["kind"] == "answered":
+            answered[ev["id"]] = ev["decision"]
+    return [(a, answered.get(a)) for a in asks]
+
+
+def test_an_ask_left_unanswered_when_the_chat_s_process_ended_shows_as_ended(tmp_path):
+    """A machine's start makes the chat again (workspace.chat: the dict is empty, so the first read constructs
+    one). Every ask its log left open ended with the process that was waiting on it, and the log now says so."""
+    path = str(tmp_path / "chat.jsonl")
+    _write_log(path,
+               {"kind": "user", "text": "hello"},
+               {"kind": "ask", "id": "a1", "name": "Bash", "summary": "rm -rf /", "for_session": False},
+               {"kind": "ask", "id": "a2", "name": "Write", "summary": "notes.md", "for_session": False},
+               {"kind": "answered", "id": "a2", "decision": "allow"})
+    before = _decisions(path)
+    assert before == [("a1", None), ("a2", "allow")], before      # a1 waits; a2 was answered
+
+    chat = chats.Chat("s1", str(tmp_path), str(tmp_path), {}, "/bin/true")
+
+    after = _decisions(path)
+    assert after == [("a1", chats.ENDED), ("a2", "allow")], after
+    # the answer that was already there is not written again, and the chat goes on from the new last seq
+    events = chats.read_events(path)[0]
+    assert sum(e["kind"] == "answered" for e in events) == 2
+    assert chat.seq == 5
+    # it says the chat ended it, which is what tells it from a turn the person stopped: both are decision "stop",
+    # because a page built before this field existed labels any word it does not know "Allowed once"
+    (ended_ev,) = [e for e in events if e["kind"] == "answered" and e["id"] == "a1"]
+    assert ended_ev["decision"] == "stop" and ended_ev[chats.ENDED_FIELD] is True
+    # and it is written once: a second chat over the same log finds nothing open and writes nothing
+    again = chats.Chat("s1", str(tmp_path), str(tmp_path), {}, "/bin/true")
+    assert again.seq == 5 and _decisions(path) == after
+
+
+def test_an_ask_left_open_by_a_stop_is_ended_and_the_next_message_goes_on(cagent):
+    """What the person finds afterwards, and what their next message does - run, not described (4.349). A stop
+    ends the chat's claude with the ask still waiting, which is how a machine stopping for idleness ends it."""
+    s = _chat(cagent, "run true")
+    _until(cagent, s["id"], lambda log: log["state"] == "needs_you")
+    waiting = cagent.http.get(f"/sessions/{s['id']}/chat").json()
+    (ask,) = [e for e in waiting["events"] if e["kind"] == "ask"]
+    assert waiting["pending"] == [ask["id"]]
+
+    cagent.http.post(f"/sessions/{s['id']}/stop")
+    log = _until(cagent, s["id"], lambda log: log["state"] == "stopped")
+    # the log says the ask ended, so the page folds its card as decided and draws no buttons
+    assert (ask["id"], chats.ENDED) in [(e["id"], e["decision"]) for e in log["events"]
+                                        if e["kind"] == "answered"] and log["pending"] == []
+    # and the chat refuses an answer to it, as it did before, but now the page is not inviting one
+    assert cagent.http.post(f"/sessions/{s['id']}/chat/answer",
+                            json={"id": ask["id"], "decision": "allow"}).status_code == 400
+
+    # the next message goes on with the conversation; the ended ask stays ended and is not asked again
+    before_seq = log["seq"]
+    assert cagent.http.post(f"/sessions/{s['id']}/chat", json={"text": "hello"}).status_code == 200
+    after = _until(cagent, s["id"], lambda log: log["state"] == "idle" and log["seq"] > before_seq)
+    answers = [(e["id"], e["decision"]) for e in after["events"] if e["kind"] == "answered"]
+    assert answers == [(ask["id"], chats.ENDED)], answers
+    assert after["pending"] == []
+
+
+def test_closing_an_open_ask_at_a_start_is_not_the_session_s_activity(tmp_path):
+    """The closing is the chat's own bookkeeping, not the session's work, and 4.348 bounded exactly what holds a
+    machine up. So it must neither touch the session's activity nor move `last_at`, which says how long ago this
+    session last did anything: a log whose last real event is old must still read as old, at this start AND at
+    every start after it.
+
+    `_write_log` lets an event carry its own `time` for this case; it forced 0 on every event before, which is
+    why this case cannot be set up at all at the commit before the mend.
+    """
+    path = str(tmp_path / "chat.jsonl")
+    old = 1_700_000_000                                   # the log's own last event, long before this runs
+    _write_log(path,
+               {"kind": "user", "text": "hello", "time": old},
+               {"kind": "ask", "id": "a1", "name": "Bash", "summary": "rm -rf /", "for_session": False,
+                "time": old},
+               {"kind": "ask", "id": "a2", "name": "Write", "summary": "notes.md", "for_session": True,
+                "time": old})
+    touches = []
+    chat = chats.Chat("s1", str(tmp_path), str(tmp_path), {}, "/bin/true",
+                      on_activity=lambda: touches.append(1))
+    # TWO asks are closed, so what follows is not "once" measured on a run of one
+    assert _decisions(path) == [("a1", chats.ENDED), ("a2", chats.ENDED)]
+    assert touches == [], touches
+    assert chat.last_at == old, chat.last_at
+
+    # and the suppression survives the next start. Without `_note`'s guard the first fix held for one process:
+    # the closing's own line carries the time it was written, and the replay fed it to `_note` like any other
+    # event, so the second construction read the session as fresh. Measured, 2026-12-02.
+    touches2 = []
+    again = chats.Chat("s1", str(tmp_path), str(tmp_path), {}, "/bin/true",
+                       on_activity=lambda: touches2.append(1))
+    assert touches2 == [], touches2
+    assert again.last_at == old, again.last_at
+
+    # The control for those empty lists, LAST because it writes the session's own event into this log and the
+    # construction above must not see it: the same hook, on a write that is the session's work, fires.
+    chat._emit("text", text="claude said something")
+    assert touches == [1], touches
+    assert chat.last_at != old
+
+
+def test_a_chat_made_again_over_a_log_with_nothing_open_writes_nothing(tmp_path):
+    """The control for the case above: the same construction over a log whose asks were all answered leaves it
+    byte for byte as it was, so what that case measures is the open ask and not the construction."""
+    path = str(tmp_path / "chat.jsonl")
+    _write_log(path,
+               {"kind": "ask", "id": "a1", "name": "Bash", "summary": "ls", "for_session": False},
+               {"kind": "answered", "id": "a1", "decision": "deny"})
+    before = open(path, encoding="utf-8").read()
+    chat = chats.Chat("s1", str(tmp_path), str(tmp_path), {}, "/bin/true")
+    assert open(path, encoding="utf-8").read() == before
+    assert chat.seq == 2
+
+
+def test_an_id_asked_again_after_it_was_answered_is_open_again(tmp_path):
+    """The ids are read in order and per id. Read as a set of answered ids over the whole file - which is how
+    this was first written - an ask raised again under an id that had been answered is invisible, and once this
+    change's own answers are in a log that is every later ask under a used id: the open card for ever that this
+    exists to close, caused by the closing."""
+    path = str(tmp_path / "chat.jsonl")
+    _write_log(path,
+               {"kind": "ask", "id": "a1", "name": "Bash", "summary": "ls", "for_session": False},
+               {"kind": "answered", "id": "a1", "decision": "allow"},
+               {"kind": "ask", "id": "a1", "name": "Bash", "summary": "rm -rf /", "for_session": False})
+    assert _last_open(path) == ["a1"]
+    chats.Chat("s1", str(tmp_path), str(tmp_path), {}, "/bin/true")
+    assert _decisions(path)[-1] == ("a1", chats.ENDED)
+    # the control for that: with the second ask taken away nothing is open and nothing is written
+    other = tmp_path / "other"
+    other.mkdir()
+    path2 = str(other / "chat.jsonl")
+    _write_log(path2,
+               {"kind": "ask", "id": "a1", "name": "Bash", "summary": "ls", "for_session": False},
+               {"kind": "answered", "id": "a1", "decision": "allow"})
+    assert _last_open(path2) == []
+    chats.Chat("s2", str(other), str(other), {}, "/bin/true")
+    assert _decisions(path2) == [("a1", "allow")]
+
+
+def test_a_chat_whose_claude_ended_says_so_for_every_ask_that_was_waiting(tmp_path):
+    """The other way an ask is left open, and the one that happens while the machine is still up: `_lost` voids
+    every pending ask when claude ends or fails ("its asks are void"), and until this task it wrote nothing, so
+    the page went on drawing them as waiting until something else ended the chat."""
+    path = str(tmp_path / "chat.jsonl")
+    _write_log(path, {"kind": "ask", "id": "a1", "name": "Bash", "summary": "ls", "for_session": False})
+    chat = chats.Chat("s1", str(tmp_path), str(tmp_path), {}, "/bin/true")
+    # the construction above has already ended a1; this case is about an ask that was waiting IN THIS process
+    loop = asyncio.new_event_loop()
+    try:
+        fut = loop.create_future()
+        chat.pending["a2"] = (fut, [])
+        chat.asks["a2"] = {"id": "a2", "name": "Write", "summary": "notes.md", "for_session": False, "time": 0}
+        chat._emit("ask", id="a2", name="Write", summary="notes.md", for_session=False)
+        loop.run_until_complete(chat._lost(None, ended=True))
+    finally:
+        loop.close()
+    # exactly one answer for it, not a membership test that a second write would also satisfy
+    answers = [(e["id"], e["decision"], e.get(chats.ENDED_FIELD)) for e in chats.read_events(path)[0]
+               if e["kind"] == "answered"]
+    assert answers == [("a1", chats.ENDED, True), ("a2", chats.ENDED, True)], answers
+    assert chat.pending == {} and chat.asks == {}
+    # an ask whose future was already finished - `interrupt` answers its own before claude ends - is not answered
+    # a second time, so one id never carries two decisions
+    loop2 = asyncio.new_event_loop()
+    try:
+        done = loop2.create_future()
+        done.set_result("deny")
+        chat.pending["a3"] = (done, [])
+        chat._emit("ask", id="a3", name="Bash", summary="ls", for_session=False)
+        chat._emit("answered", id="a3", decision="deny")
+        loop2.run_until_complete(chat._lost(None, ended=True))
+    finally:
+        loop2.close()
+    assert [(e["id"], e["decision"]) for e in chats.read_events(path)[0] if e["kind"] == "answered"] == [
+        ("a1", chats.ENDED), ("a2", chats.ENDED), ("a3", "deny")]
 
 
 def test_the_app_passes_on_a_chat_event_and_nothing_else():

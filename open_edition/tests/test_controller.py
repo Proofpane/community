@@ -1850,9 +1850,19 @@ def test_the_controller_s_alerts_reach_the_notifier_in_fixed_words(env):
         if key.startswith("controller-"):
             text = json.dumps([notice.title, notice.body, notice.url])
             assert "wipe" not in text and "Secret" not in text
+    # the question is read where the app opens, the Manager's conversation; what is read in the control view is
+    # opened there by its own link, since the app no longer opens on it
     assert push.WORDS["controller-question"] == ("The Manager asks you something",
-                                                 "Open the control view to read it.", "/app/")
-    assert push.WORDS["controller-look"] == ("The Manager needs a look", "Open the control view.", "/app/")
+                                                 "Open the Manager's conversation to read it.", "/app/")
+    assert push.WORDS["controller-look"] == ("The Manager needs a look", "Open the control view.", "/app/#control")
+    # a manager that needs its owner waits with no machine kept up: its notice opens the one list, which holds it
+    # with its Resume whatever the workspace does, never a control view that stands only while the workspace runs
+    assert push.WORDS["controller-manager"] == ("A requirement's manager needs you", "Open Approvals.",
+                                                "/app/#approvals")
+    for kind, (_, body, url) in push.WORDS.items():
+        if kind.startswith("controller-"):
+            assert ("the control view" in body) == (url == "/app/#control"), kind
+            assert ("Approvals" in body) == (url == "/app/#approvals"), kind
 
 
 def test_the_journal_s_words_are_the_app_s_own(client, owner):
@@ -3732,7 +3742,7 @@ def test_the_mirror_holds_each_request_the_packet_gives_though_ones_before_it_ar
     assert take(user, plan(closed["id"], "Tidy up.", rid=rid), now=T0 + 2)["taken"] == 1
     controller.close(user, rid, "done", now=T0 + 3)
     big = chr(0x6587) * 2600
-    for i in range(8):
+    for i in range(9):                                      # past MIRROR_REQUESTS_BYTES: some left out of the mirror
         r = controller.add_request(user, big + str(i), now=T0 + 10 + i)
         assert take(user, plan(r["id"], big + str(i), at=T0 + 20 + i), now=T0 + 30 + i)["taken"] == 1
     with store.connect() as db:

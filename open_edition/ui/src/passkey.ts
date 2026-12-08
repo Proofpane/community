@@ -1,8 +1,11 @@
 // Signing in with a passkey (the server's passkeys.py): the browser's own prompt, over a challenge derived from the
 // server's, nothing the page keeps but the sign-in token the server answers with.
-import { api, type GrantScope, type User } from "./api";
+import { api, APP, type GrantScope, type User } from "./api";
 
 export const passkeysHere = typeof window !== "undefined" && typeof window.PublicKeyCredential !== "undefined" && !!navigator.credentials;
+/** Signing works where the account's passkeys do: a browser at the server's own address, never an app's page. Here,
+ *  beside what it reads, so that a panel which only asks whether the page signs loads none of Linked sessions. */
+export const signsHere = () => !APP && passkeysHere;
 
 /** How long a prompt waits, as long as the server's challenge lives (passkeys.CHALLENGE_TTL). */
 const TIMEOUT = 300000;

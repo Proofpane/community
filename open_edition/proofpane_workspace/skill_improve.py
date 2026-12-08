@@ -54,6 +54,22 @@ RECORD_HELD = "the workspace's record of skill proposals was removed or changed 
 BARRED = ("a proposed change to {path} that the owner has not merged (proposal {id}) is in what this start would begin "
           "from")
 CANNOT_TELL = "the workspace could not tell whether this start would begin from a proposed change to a skill: {why}"
+
+
+class Refusal(str):
+    """A refusal's words with what it is about beside them, for a caller that gives them on as data: `kind` barred,
+    with the barring proposal's `path` (a name a session's proposal chose) and `proposal`, or cannot_tell (whose words
+    hold an exception's, which the Manager is not given: controller._bar_words). Equal to its words as any text is."""
+
+    def __new__(cls, words, kind=None, path=None, proposal=None):
+        out = super().__new__(cls, words)
+        out.kind, out.path, out.proposal = kind, path, proposal
+        return out
+
+    def __reduce__(self):
+        # a copy (a record deep-copied, a run's state pickled) keeps what it is about
+        return (Refusal, (str(self), self.kind, self.path, self.proposal))
+
 # what a refusal of an agent's run adds where its kept worktree holds the text, the ways out
 # (without it the page named none); short enough that the run's reason, cut at 300 characters
 # (agents._reason), keeps it whole after BARRED with the longest path a skill can have
@@ -1728,7 +1744,8 @@ class SkillImprove:
         words a refusal by a proposal's text or commit ends with (an agent's kept worktree's ways out, KEPT_WAY_OUT)."""
 
         def refuse_(why, proposal=None):
-            why = why + (then or "") if proposal is not None else why
+            if proposal is not None and then:
+                why = Refusal(why + then, why.kind, why.path, why.proposal) if isinstance(why, Refusal) else why + then
             return self.proposals.note_refused(kind, repo, why, proposal) if note else why
 
         epoch = clean_epoch()
@@ -1740,7 +1757,7 @@ class SkillImprove:
         try:
             barring = [p for p in self._named(record, repo, where or work) if p.get("ended") is None]
         except CannotTell as e:
-            return refuse_(CANNOT_TELL.format(why=e))
+            return refuse_(Refusal(CANNOT_TELL.format(why=e), "cannot_tell"))
         if not barring:
             return None
         repo_path = self.ws._repo_path(repo)
@@ -1755,22 +1772,23 @@ class SkillImprove:
                     hit = reaches(objects, oid, set(by_commit), epoch)
                     if hit is not None:
                         p = by_commit[hit]
-                        return refuse_(BARRED.format(path=p["path"], id=p["id"]),
-                                                           p["id"])
+                        return refuse_(Refusal(BARRED.format(path=p["path"], id=p["id"]), "barred", p["path"],
+                                               p["id"]), p["id"])
                     for p in fresh:
                         for blob in blobs_at(objects, oid, p["path"], set(blobs)):
                             if blob in blobs:
                                 q = blobs[blob]
-                                return refuse_(
-                                    BARRED.format(path=p["path"], id=q["id"]), q["id"])
+                                return refuse_(Refusal(BARRED.format(path=p["path"], id=q["id"]), "barred",
+                                                       p["path"], q["id"]), q["id"])
             if work is not None:
                 for path in sorted({p["path"] for p in fresh}):
                     got = on_disk(work, path, fmt)
                     if got in blobs:
                         q = blobs[got]
-                        return refuse_(BARRED.format(path=path, id=q["id"]), q["id"])
+                        return refuse_(Refusal(BARRED.format(path=path, id=q["id"]), "barred", path, q["id"]),
+                                       q["id"])
         except CannotTell as e:
-            return refuse_(CANNOT_TELL.format(why=e))
+            return refuse_(Refusal(CANNOT_TELL.format(why=e), "cannot_tell"))
         return None
 
     def guards(self, repo):

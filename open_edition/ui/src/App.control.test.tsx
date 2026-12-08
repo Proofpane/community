@@ -1,18 +1,22 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProofpaneStatus, SessionRecord } from "./api";
+import { Api, ApiError, type AccountOwnerView, type ProofpaneStatus, type SessionRecord } from "./api";
 import { App } from "./App";
+import { ControllerApi } from "./controller";
 import { takeSite } from "./proofpaneAudit";
 import { fixtureMap, IDS } from "./sessionMapFixture";
 import { browser, shellServer } from "./shellTestkit";
 import { useStore } from "./store";
 
 // The shell with the control view: the list of sessions collapses on a computer
-// too, kept in the browser, and the control view, the map of every session and its agents, is the main panel's default
-// where no session is open. The whole App against a server of the test's own (shellTestkit.ts), on fake timers.
+// too, kept in the browser. Where no session is open the main panel shows the Manager's home, which is where the app
+// opens (its path's steps until a Manager is set, its conversation after), and the control view, the map of every
+// session and its agents, is one tap away: from the list's button or the palette. The whole App against a server of
+// the test's own (shellTestkit.ts), on fake timers.
 
 beforeAll(async () => {
-  await Promise.all([import("./components/ControlView"), import("./components/CommandPalette"), import("./components/NewSession")]);
+  await Promise.all([import("./components/ControlView"), import("./components/CommandPalette"), import("./components/NewSession"),
+    import("./components/path/ManagerHome"), import("./components/path/ManagerSwitches")]);
 }, 60000);
 beforeEach(() => {
   vi.useFakeTimers();
@@ -21,9 +25,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
   document.title = "";
+  // a link a case left in the address is not the next case's
+  history.replaceState(null, "", location.pathname + location.search);
   useStore.setState(useStore.getInitialState());
 });
 
@@ -37,6 +44,19 @@ const RUNNING = { enabled: true, allowed: true, provider: "fly", running: true, 
 const rec = { id: IDS.mine, program: "claude", repo: "demo", branch: `pp/${IDS.mine}`, base: "abc", task: "Make the map", created_at: 1,
   running: false, finished: null, exit_code: null, ended_at: null, chat: null } as unknown as SessionRecord;
 const running = () => shellServer({ ws: RUNNING, repos: [{ name: "demo" }], sessions: [rec], map: fixtureMap() });
+// to the control view, as a person goes: the list's button
+const toControl = async () => {
+  fireEvent.click(within(list()!).getByRole("button", { name: "Control view" }));
+  await pass();
+};
+// the Manager as its route gives it once one is set on an account and turned on
+const CONTROLLER = { state: "on", state_at: 1_790_000_000, account: "default", account_confirmed: true, cap: 4,
+  models: ["opus"], efforts: ["high"], chat_model: "opus", chat_effort: "xhigh", confirm_plans: false, session: null,
+  open_sessions: 0, end_all: 0, version: 1, mirrored_version: 1, packet_at: null, packet_digest: null,
+  packet_error: null, packet_error_at: null, refused: 0, refused_at: null, read_at: null, read_behind_at: null,
+  read_error: null, read_error_at: null, mirror_error: null, mirror_error_at: null };
+const SET = { controller: CONTROLLER, requests: [], requirements: [], other_sessions: [], questions: [], decisions: [],
+  holder: null };
 
 describe("the list of sessions", () => {
   it("hides on a computer, and stays hidden in this browser until it is shown again", async () => {
@@ -45,6 +65,7 @@ describe("the list of sessions", () => {
     render(<App />);
     await pass(2000);
     expect(list()).toBeTruthy();
+    await toControl();
     fireEvent.click(within(list()!).getByRole("button", { name: "Hide the list of sessions" }));
     expect(list()).toBeNull();
     expect(localStorage.getItem("pp-list-hidden")).toBe("1");
@@ -130,23 +151,330 @@ describe("the list of sessions", () => {
     const drawer = screen.getByRole("dialog", { name: "Sessions" });
     expect(within(drawer).getByRole("complementary", { name: "Sessions" })).toBeTruthy();
     expect(within(drawer).queryByRole("button", { name: "Hide the list of sessions" })).toBeNull();
-    // on a phone, the control view is the main panel's too, with no pop-out
-    fireEvent.click(within(drawer).getByRole("button", { name: "Close the list" }));
+    // on a phone, the control view is the main panel's too, from the drawer's button, with no pop-out
+    fireEvent.click(within(drawer).getByRole("button", { name: "Control view" }));
+    await pass();
+    expect(screen.queryByRole("dialog", { name: "Sessions" })).toBeNull();          // the drawer closed as it went
     expect(within(main()).getByRole("region", { name: "The control view" })).toBeTruthy();
     expect(screen.queryAllByRole("button", { name: /in a (tab|window) of its own/ })).toEqual([]);
   });
 });
 
+// Before the control view's cases: two of those load the page's code afresh (vi.resetModules), after which a
+// part of the page first drawn then (the Manager's switches) would be a second copy of it, reading a store of its
+// own. Drawn here first, each is the page's own.
+describe("the Manager's home", () => {
+  const home = (name: string) => within(main()).queryByRole("region", { name });
+
+  it("is where the app opens: step 1 of the path until a Manager is set, with the list's button lit", async () => {
+    browser();
+    running();
+    render(<App />);
+    await pass(2000);
+    expect(home("Step 1: your accounts")).toBeTruthy();
+    expect(within(main()).getByRole("list", { name: "Step 1 of 3" })).toBeTruthy();
+    expect(within(main()).getByText("Sign in the accounts your work may use.")).toBeTruthy();
+    expect(within(list()!).getByRole("button", { name: "The Manager" }).getAttribute("aria-pressed")).toBe("true");
+    // no Manager is set: nothing of it in the title bar yet
+    expect(screen.queryByRole("button", { name: /^The Manager, / })).toBeNull();
+    // a session opened takes the main panel; closed, the home is back, not the control view
+    act(() => { useStore.getState().select(IDS.mine); });
+    await pass();
+    expect(home("Step 1: your accounts")).toBeNull();
+    act(() => { useStore.getState().select(null); });
+    await pass();
+    expect(home("Step 1: your accounts")).toBeTruthy();
+    // from the control view, the list's button comes back to it
+    await toControl();
+    expect(home("Step 1: your accounts")).toBeNull();
+    fireEvent.click(within(list()!).getByRole("button", { name: "The Manager" }));
+    await pass();
+    expect(home("Step 1: your accounts")).toBeTruthy();
+    expect(within(main()).queryByRole("region", { name: "The control view" })).toBeNull();
+  });
+
+  it("carries the workspace's start in step 1 where it is stopped: a press, never a start by itself", async () => {
+    browser();
+    const server = shellServer();
+    render(<App />);
+    await pass(10000);
+    expect(home("Step 1: your accounts")).toBeTruthy();
+    expect(server.calls.filter((c) => c === "POST /api/ade/workspace/start")).toEqual([]);   // opening starts none
+    const step = within(home("Step 1: your accounts")!);
+    expect(step.getByText("Your workspace is stopped")).toBeTruthy();
+    expect((step.getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(step.getByRole("button", { name: /Start workspace/ }));
+    await pass(2000);
+    expect(server.calls.filter((c) => c === "POST /api/ade/workspace/start")).toHaveLength(1);
+  });
+
+  it("goes to step 2 with no account by the line under the rows, and back to step 1 from there", async () => {
+    browser();
+    running();
+    render(<App />);
+    await pass(2000);
+    fireEvent.click(within(main()).getByRole("button", { name: "Or choose a running session" }));
+    await pass();
+    expect(home("Step 2: the Manager")).toBeTruthy();
+    expect(within(main()).getByRole("list", { name: "Step 2 of 3" })).toBeTruthy();
+    expect(within(main()).getByText("No Claude Code account is yours yet.")).toBeTruthy();
+    expect(within(main()).queryByText("Done:")).toBeNull();                  // step 1 was passed, not done: no tick
+    expect((within(main()).getByRole("button", { name: /Start the Manager/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(main()).getByRole("button", { name: "Sign one in" }));
+    await pass();
+    expect(home("Step 1: your accounts")).toBeTruthy();
+  });
+
+  it("starts at step 2, the diagram two steps long, where the deployment gives the account no workspace", async () => {
+    browser();
+    shellServer({ ws: { enabled: false }, manager: null });
+    render(<App />);
+    await pass(2000);
+    expect(home("Step 1: the Manager")).toBeTruthy();
+    expect(within(main()).getByRole("list", { name: "Step 1 of 2" })).toBeTruthy();
+    expect(home("Step 1: your accounts")).toBeNull();
+    // no account signs in without a workspace: a new session is not offered, a running one is
+    expect(within(main()).queryByText("A new session")).toBeNull();
+    expect(within(main()).getByText("A running session")).toBeTruthy();
+    // the routes' answer that this account has no Manager to read is an answer: the step is its set-up, and the
+    // list's button says so, never that it is not read
+    expect(within(list()!).getByRole("button", { name: "The Manager" }).getAttribute("title"))
+      .toBe("The Manager: set it up");
+  });
+
+  it("is not shown to an account the deployment refuses a workspace: the panel that says so stands, as before", async () => {
+    browser();
+    shellServer({ ws: { enabled: true, allowed: false, detail: "Only an admin has a workspace here." }, manager: null });
+    render(<App />);
+    await pass(2000);
+    // the Manager's routes, and those that choose a linked session, refuse this account: no step, no chooser
+    expect(within(main()).getByRole("heading", { name: "No workspace on this deployment" })).toBeTruthy();
+    expect(within(main()).queryByRole("list", { name: /^Step / })).toBeNull();
+    expect(within(main()).queryByText("A running session")).toBeNull();
+    expect(within(list()!).queryByRole("button", { name: "The Manager" })).toBeNull();
+  });
+
+  it("is the Manager's conversation once one is set, its name in the title bar opening its switches", async () => {
+    browser();
+    shellServer({ ws: RUNNING, repos: [{ name: "demo" }], sessions: [rec], map: fixtureMap(), manager: SET });
+    render(<App />);
+    await pass(2000);
+    expect(home("The Manager's conversation")).toBeTruthy();
+    expect(home("Step 1: your accounts")).toBeNull();
+    expect(within(main()).getByRole("textbox", { name: "Tell the Manager" })).toBeTruthy();
+    // its name and state stand in the bar; a press opens its switches, which the path does not show
+    fireEvent.click(screen.getByRole("button", { name: "The Manager, on: its switches and settings" }));
+    const switches = await vi.waitFor(() => screen.getByRole("dialog", { name: "The Manager" }), { timeout: 15000 });
+    expect(within(switches).getByRole("button", { name: /Turn it off/ })).toBeTruthy();
+    expect(within(switches).getByRole("button", { name: /Settings/ })).toBeTruthy();
+    // and the control view is one tap from the conversation
+    fireEvent.keyDown(window, { key: "Escape" });
+    await pass();
+    fireEvent.click(within(main()).getByRole("button", { name: /Every session and its agents/ }));
+    await pass();
+    expect(within(main()).getByRole("region", { name: "The control view" })).toBeTruthy();
+  }, 40000);
+
+  it("lets a step kept by a refusal go at the list's The Manager: the conversation of a Manager that is set, and off", async () => {
+    browser();
+    const server = running();
+    const mine = { id: "d".repeat(32), account: "default", name: null, state: "confirmed",
+      report: { email: "ana@example.com" } } as unknown as AccountOwnerView;
+    vi.spyOn(Api, "taskAccounts").mockResolvedValue({ accounts: [mine] });
+    // the account is kept, as the app's view then shows, and turning the Manager on is refused
+    vi.spyOn(ControllerApi, "save").mockImplementation(async () => {
+      server.state.manager = { ...SET, controller: { ...CONTROLLER, state: "off" } };
+      return undefined as never;
+    });
+    vi.spyOn(ControllerApi, "on").mockRejectedValue(new ApiError(409, "Confirm the account first."));
+    render(<App />);
+    await pass(2000);
+    fireEvent.click(within(main()).getByRole("button", { name: "Or choose a running session" }));
+    await pass();
+    fireEvent.click(within(main()).getByRole("button", { name: /Start the Manager/ }));
+    await pass(6000);                                                       // a summary's read among it
+    expect(home("Step 2: the Manager")).toBeTruthy();
+    expect(within(home("Step 2: the Manager")!).getByRole("alert").textContent).toBe("Confirm the account first.");
+    expect(home("The Manager's conversation")).toBeNull();
+    fireEvent.click(within(list()!).getByRole("button", { name: "The Manager" }));
+    await pass();
+    expect(home("The Manager's conversation")).toBeTruthy();
+    expect(home("Step 2: the Manager")).toBeNull();
+  });
+
+  it("says that the Manager could not be read where its first read fails, with Retry, and opens the path once one lands", async () => {
+    browser();
+    const server = shellServer({ ws: RUNNING, repos: [{ name: "demo" }], sessions: [rec], map: fixtureMap(), managerDown: true });
+    render(<App />);
+    await pass(2000);
+    // said in the home, with what the app answered: never the control view in its place, never an empty home
+    const unread = within(main()).getByRole("region", { name: "The Manager could not be read" });
+    expect(within(unread).getByRole("alert").textContent).toBe("The Manager could not be read just now: The app is busy.");
+    expect(within(main()).queryByRole("region", { name: "The control view" })).toBeNull();
+    expect(home("Step 1: your accounts")).toBeNull();
+    // its button in the list says no more than the home does: a Manager not read may be set, so never "set it up"
+    const button = () => within(list()!).getByRole("button", { name: "The Manager" });
+    expect(button().getAttribute("title")).toBe("The Manager: not read just now");
+    // nor does the palette's line, from an open session; it comes back to the home, which says it
+    act(() => { useStore.getState().select(IDS.mine); });
+    await pass();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const line = await vi.waitFor(() => screen.getByRole("option", { name: "The Manager: not read just now" }),
+      { timeout: 15000 });
+    expect(screen.queryByRole("option", { name: /set it up/ })).toBeNull();
+    fireEvent.click(line);
+    await pass();
+    const again = within(main()).getByRole("region", { name: "The Manager could not be read" });
+    server.state.managerDown = false;
+    fireEvent.click(within(again).getByRole("button", { name: "Retry" }));
+    await pass(500);
+    expect(home("Step 1: your accounts")).toBeTruthy();
+    expect(within(main()).queryByRole("region", { name: "The Manager could not be read" })).toBeNull();
+    expect(button().getAttribute("title")).toBe("The Manager: set it up");
+  }, 40000);
+
+  it("leaves the main panel as it was where the server has no Manager to read", async () => {
+    browser();
+    shellServer({ ws: RUNNING, repos: [{ name: "demo" }], sessions: [rec], map: fixtureMap(), managerOld: true });
+    render(<App />);
+    await pass(6000);
+    // a server from before the Manager: no home to show, the control view where no session is open, as before
+    expect(home("Step 1: your accounts")).toBeNull();
+    expect(within(main()).getByRole("region", { name: "The control view" })).toBeTruthy();
+    expect(within(list()!).queryByRole("button", { name: "The Manager" })).toBeNull();
+    expect(within(list()!).getByRole("button", { name: "Control view" }).getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
 describe("the control view", () => {
-  it("is the main panel where no session is open, and comes back from the list or the palette once one is", async () => {
+  it("opens from a link to #control, a notification's, in the place of the Manager's home", async () => {
+    browser();
+    running();
+    window.location.hash = "#control";
+    render(<App />);
+    await pass(2000);
+    expect(within(main()).getByRole("region", { name: "The control view" })).toBeTruthy();
+    expect(within(list()!).getByRole("button", { name: "Control view" }).getAttribute("aria-pressed")).toBe("true");
+    expect(window.location.hash).toBe("");                               // followed once, then gone from the address
+  });
+
+  const region = (name: string) => within(main()).queryByRole("region", { name });
+
+  it("leaves the Manager's home at such a link where the workspace is stopped: what waits and its start are there", async () => {
+    browser();
+    const server = shellServer({ manager: SET });                         // the kit's workspace is stopped
+    window.location.hash = "#control";
+    render(<App />);
+    await pass(2000);
+    expect(region("The Manager's conversation")).toBeTruthy();
+    expect(region("The control view")).toBeNull();
+    // never the panel that offers a start alone, with the home gone until the list's button is pressed
+    expect(within(main()).queryByRole("heading", { name: "Your workspace is stopped" })).toBeNull();
+    expect(within(list()!).getByRole("button", { name: "The Manager" }).getAttribute("aria-pressed")).toBe("true");
+    expect(window.location.hash).toBe("");
+    expect(server.calls.filter((c) => c === "POST /api/ade/workspace/start")).toEqual([]);     // and starts nothing
+  });
+
+  it("leaves the Manager's home at such a link where the deployment has no workspace: a linked session needs none", async () => {
+    browser();
+    shellServer({ ws: { enabled: false }, manager: null });
+    window.location.hash = "#control";
+    render(<App />);
+    await pass(2000);
+    // the path's step for a running session, which says the deployment has no workspace: not that panel alone
+    expect(region("Step 1: the Manager")).toBeTruthy();
+    expect(within(list()!).getByRole("button", { name: "The Manager" }).getAttribute("aria-pressed")).toBe("true");
+    expect(window.location.hash).toBe("");
+  });
+
+  it("falls back to the Manager's home where the control view was chosen and the workspace has stopped, and comes back with it", async () => {
+    browser();
+    const server = shellServer({ ws: RUNNING, repos: [{ name: "demo" }], sessions: [rec], map: fixtureMap(),
+      manager: SET });
+    render(<App />);
+    await pass(2000);
+    await toControl();
+    expect(region("The control view")).toBeTruthy();
+    server.state.ws = { ...server.state.ws, running: false };
+    await pass(6000);
+    // no control view stands: the home, which says the workspace is stopped and carries its start, never the
+    // panel that offers a start alone
+    expect(region("The Manager's conversation")).toBeTruthy();
+    expect(within(main()).queryByRole("heading", { name: "Your workspace is stopped" })).toBeNull();
+    expect(within(list()!).getByRole("button", { name: "The Manager" }).getAttribute("aria-pressed")).toBe("true");
+    // running again: the control view the person chose is back
+    server.state.ws = { ...server.state.ws, running: true };
+    await pass(6000);
+    expect(region("The control view")).toBeTruthy();
+    // stopped again, and a notice's link followed: it asks for the Manager's home, which then stays
+    server.state.ws = { ...server.state.ws, running: false };
+    await pass(6000);
+    await act(async () => { window.location.hash = "#control"; window.dispatchEvent(new Event("hashchange")); });
+    await pass();
+    expect(window.location.hash).toBe("");
+    server.state.ws = { ...server.state.ws, running: true };
+    await pass(6000);
+    expect(region("The Manager's conversation")).toBeTruthy();
+    expect(region("The control view")).toBeNull();
+  }, 40000);
+
+  it("lands on the Manager's home where such a link is followed on a state read before the workspace stopped", async () => {
+    browser();
+    const server = shellServer({ ws: RUNNING, repos: [{ name: "demo" }], sessions: [rec], map: fixtureMap(),
+      manager: SET });
+    render(<App />);
+    await pass(2000);
+    // stopped since the page last read it (the page was hidden); the tap is followed at once, on what it knows
+    server.state.ws = { ...server.state.ws, running: false };
+    await act(async () => { window.location.hash = "#control"; window.dispatchEvent(new Event("hashchange")); });
+    expect(window.location.hash).toBe("");
+    await pass(6000);
+    expect(region("The Manager's conversation")).toBeTruthy();
+    expect(within(main()).queryByRole("heading", { name: "Your workspace is stopped" })).toBeNull();
+  });
+
+  it("opens the Manager's home at such a link while the workspace is starting", async () => {
+    browser();
+    shellServer({ ws: { enabled: true, allowed: true, provider: "fly", running: false, starting: true, made: true },
+      manager: SET });
+    window.location.hash = "#control";
+    render(<App />);
+    await pass(2000);
+    expect(region("The Manager's conversation")).toBeTruthy();
+    expect(region("The control view")).toBeNull();
+    expect(window.location.hash).toBe("");
+  });
+
+  it("keeps such a link until the workspace's state is read, and follows it then, whatever is read with it", async () => {
+    browser();
+    shellServer({ manager: SET });
+    render(<App />);
+    await pass(2000);
+    const ws = useStore.getState().ws;
+    // as on a page whose workspace's state is not read yet: where the link lands is not known, so it is kept
+    act(() => { useStore.setState({ ws: null }); });
+    await act(async () => { window.location.hash = "#control"; window.dispatchEvent(new Event("hashchange")); });
+    expect(window.location.hash).toBe("#control");
+    // the state lands, and no list with it: the link is followed at once
+    act(() => { useStore.setState({ ws }); });
+    expect(window.location.hash).toBe("");
+    expect(region("The Manager's conversation")).toBeTruthy();
+  });
+
+  it("is one tap from the Manager's home, and comes back from the list or the palette once a session is open", async () => {
     browser();
     running();
     render(<App />);
     await pass(2000);
     const control = () => within(main()).queryByRole("region", { name: "The control view" });
+    // the app opens on the Manager's home; the control view is the list's button away
+    expect(control()).toBeNull();
+    expect(within(list()!).getByRole("button", { name: "Control view" }).getAttribute("aria-pressed")).toBe("false");
+    await toControl();
     expect(control()).toBeTruthy();
     expect(within(main()).getByRole("listitem", { name: "Make the map" })).toBeTruthy();
     expect(within(list()!).getByRole("button", { name: "Control view" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(list()!).getByRole("button", { name: "The Manager" }).getAttribute("aria-pressed")).toBe("false");
     // a session opened from the map shows in its place, as one opened from the list does
     fireEvent.click(within(within(main()).getByRole("listitem", { name: "Make the map" })).getByRole("button", { name: "Make the map" }));
     await pass();
@@ -191,6 +519,7 @@ describe("the control view", () => {
     render(<App />);
     await pass(2000);
     expect(useStore.getState().selected).toBeNull();
+    await toControl();
     fireEvent.click(within(within(main()).getByRole("region", { name: "The control view" })).getByRole("button", { name: /New session/ }));
     await vi.waitFor(() => expect(screen.getByRole("combobox", { name: "Repository" })).toBeTruthy(), { timeout: 15000 });
     expect((screen.getByRole("combobox", { name: "Repository" }) as HTMLSelectElement).value).toBe("parser");
@@ -270,6 +599,8 @@ describe("the control view", () => {
     try {
       render(<App />);
       await pass(2000);
+      await toControl();
+      await pass(3000);
       expect(within(main()).getByRole("listitem", { name: "Make the map" })).toBeTruthy();
       // the page goes to the background, and the session starts to wait for the person: the page says so
       visible = false;
@@ -288,6 +619,8 @@ describe("the control view", () => {
     shellServer({ ws: RUNNING });
     render(<App />);
     await pass(2000);
+    await toControl();
+    await pass(3000);
     expect(within(main()).getByRole("region", { name: "The control view" })).toBeTruthy();
     expect(within(main()).getByText("Get started")).toBeTruthy();
   });

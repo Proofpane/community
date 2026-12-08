@@ -1,11 +1,14 @@
 import { useEffect } from "react";
 import { api } from "./api";
+import { readManager } from "./managerView";
 import { useStore, workspaceRuns } from "./store";
 
 // The page's shell keeps its title bar, its list of sessions and the tab's title current by reading the server's
 // summary (store.readSummary), which reads a list again only when its stamp moved: an idle page asks 14 times a minute
 // where it asked 89 with the workspace running, and 13 where it asked 51 with it stopped (the
-// manual says how). A server from before the summary is read list by list, as before.
+// manual says how). A server from before the summary is read list by list, as before. With the Manager's path's
+// step 1 showing and the workspace running, an idle page asks 14 too: the step looks at each account's sign-in once
+// a minute (the look its rows draw from), beside the shell's own look at the accounts for the usage windows.
 
 /** How often the shell reads the summary while the page is shown (milliseconds). */
 export const EVERY = 5000;
@@ -94,6 +97,7 @@ export function useShellPoll(signedIn: boolean) {
       void store().refreshHistory();
       const ws = store().ws;
       if (ws?.enabled && ws.allowed !== false) void agents();
+      void readManager();                    // the Manager's view, where this server has it (managerView.ts)
     };
     void store().refreshApprovals();
     ln();

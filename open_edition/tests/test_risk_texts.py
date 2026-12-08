@@ -33,8 +33,8 @@ from proofpane_open.ade import risk_texts, task_shapes, tasks
 from proofpane_core.canonical import canonicalize
 
 OPERATOR = "OPEN_EDITION_OPERATOR"
-READ = "2026-11-27"                     # when the quoted documents were fetched: sixteen quotations, six pages
-RELEASE = "2026-11-28"                  # a release after that reading
+READ = "2026-12-09"                     # when the quoted documents were fetched: sixteen quotations, six pages
+RELEASE = "2026-12-10"                  # a release after that reading
 
 CONSUMER_TERMS = "https://www.anthropic.com/legal/consumer-terms"
 COMMERCIAL_TERMS = "https://www.anthropic.com/legal/commercial-terms"
@@ -448,9 +448,10 @@ def as_written(state, operator_line=None):
 
 
 def digest_of(text):
-    """A text's digest: tagged_digest(TEXT_TAG, the RFC 8785 bytes of the text without its digest)."""
+    """A text's digest: tagged_digest(TEXT_TAG, the RFC 8785 bytes of the text without its digest and without its
+    cuts, which are parts of the words the digest is over)."""
     return task_shapes.tagged_digest(b"proofpane-risk-text/1",
-                                     canonicalize({k: v for k, v in text.items() if k != "digest"}))
+                                     canonicalize({k: v for k, v in text.items() if k not in ("digest", "cuts")}))
 
 
 def part_of(text, case):
@@ -527,6 +528,9 @@ HOLDERS = (1, 3, 4, 5, 12, 13, 17)
 # what of the notice's default words the release check looks for, in its order: the mark, and the announcement they
 # rest on
 DEFAULT_MARKS = ("not read again", "announced in 2025")
+# the release check's line for point 17's cut of the notice's words on training, where a test puts other words in
+# their place: a cut is its text's own words, so words read anew are cut anew, and the check says so until they are
+TRAINING_CUT_LINE = "point 17, cut 'training' (case other_group): is not word for word in its text's own words"
 
 
 def default_words_line(point, *marks):
@@ -566,7 +570,7 @@ def test_every_point_has_its_text_in_order_and_in_its_shape():
     assert [t["point"] for t in texts] == list(range(1, 18))
     titles = set()
     for t in texts:
-        assert set(t) == {"point", "title", "design", "quotations", "unread", "digest"}
+        assert set(t) == {"point", "title", "design", "quotations", "unread", "digest", "cuts"}
         assert isinstance(t["title"], str) and t["title"].strip() and t["title"] not in titles
         titles.add(t["title"])
         assert t["design"] and any(part["case"] is None for part in t["design"]), t["point"]
@@ -993,6 +997,112 @@ def test_point_13_s_digest_is_over_the_notice_that_bounds_the_user_by_the_record
     assert written["digest"] == digest_of(written) != digest_of(before)
 
 
+# ---- the cuts -------------------------------------------------------------------------------------------------------
+
+# Each point's cuts, pinned here as the quotations and the statements are: (case, name, words), the words the page
+# keeps in sight where it shows a cut of the text. A cut is its text's own words: a change of a cut, or of the words
+# it is cut from, fails here until this file changes too.
+CUTS = {
+    2: [(None, "several", "Nothing of Anthropic's that was read allows using several of your own accounts in turn to "
+                          "go past one account's limits")],
+    6: [(None, "own", "Use only your own accounts here, never a colleague's.")],
+    7: [(None, "whole", "Nothing of Anthropic's that was read explicitly permits a program to run Claude Code on "
+                        "your subscription while nobody is there.")],
+    10: [(None, "exposed", "A key kept in the workspace is exposed to runs"),
+         (None, "limit", "Set a spending limit for this key at Anthropic.")],
+    11: [(None, "hard", "the key's own spending limit at its provider is the hard one"),
+         ("other_vendor", "vendor", "The task's code and text go to that vendor, whose terms were not read for "
+                                    "this.")],
+    12: [(None, "theirs", "The task runs on your teammate's own agent and account, which they chose"),
+         (None, "code", "Your code goes to your teammate's agent and to an account of theirs, under that account's "
+                        "terms")],
+    17: [(None, "conversation", "It gets none of this session's conversation"),
+         ("other_account", "several", "Nothing of Anthropic's that was read allows using several of your own "
+                                      "accounts in turn to go past one account's limits"),
+         ("other_account", "choice", "Continuing a session on another of your accounts is your choice."),
+         ("other_group", "into", "Work on a Team or Enterprise seat goes into that organisation, under its agreement "
+                                 "with Anthropic; work from such a seat taken to a personal account leaves it."),
+         ("other_group", "training", "As this notice reads the two, a crossing onto a personal plan may put work "
+                                     "started under the commercial terms where Anthropic may use it to train its "
+                                     "models."),
+         ("codex", "whole", "OpenAI's terms of use and usage policies were not read for this: their pages refused "
+                            "the reading. Read them before relying on it.")],
+}
+
+
+def test_the_cuts_are_these_words_under_these_names():
+    assert {point: list(cuts) for point, cuts in risk_texts.CUTS.items()} == CUTS
+    for t in risk_texts.texts():
+        assert t["cuts"] == [{"case": case, "name": name, "text": words}
+                             for case, name, words in CUTS.get(t["point"], [])]
+        assert risk_texts.text(t["point"])["cuts"] == t["cuts"]
+
+
+def test_each_cut_is_word_for_word_inside_a_part_of_its_point_under_its_case():
+    for t in risk_texts.texts():
+        names = set()
+        for cut in t["cuts"]:
+            assert set(cut) == {"case", "name", "text"}
+            assert cut["case"] is None or cut["case"] in risk_texts.CASES.get(t["point"], ()), (t["point"], cut)
+            assert (cut["case"], cut["name"]) not in names
+            names.add((cut["case"], cut["name"]))
+            # in a part of its own case, or of none: where the page shows the cut, that part is shown too
+            assert any(cut["text"] in part["text"] for part in t["design"] if part["case"] in (None, cut["case"])), \
+                (t["point"], cut["name"])
+            assert not re.search(r"\{[a-z_]+\}", cut["text"]), (t["point"], cut["name"])
+        assert risk_texts.cut_problems(t["point"]) == []
+
+
+def test_a_whole_cut_is_its_part_whole_and_the_points_with_none_are_these():
+    by = {t["point"]: t for t in risk_texts.texts()}
+    assert [c["text"] for c in by[7]["cuts"]] == [part["text"] for part in by[7]["design"]]
+    assert [c["text"] for c in by[17]["cuts"] if c["case"] == "codex"] == \
+        [part["text"] for part in by[17]["design"] if part["case"] == "codex"]
+    # point 16 holds the page's own read back until its whole text was closed, so nothing of it is cut; the points the
+    # design gives no cut are opened whole, as before
+    assert by[16]["cuts"] == []
+    assert {point for point, t in by.items() if t["cuts"]} == {2, 6, 7, 10, 11, 12, 17}
+
+
+@pytest.mark.parametrize("point,cut,said", [
+    # a word left out: no longer the text's own words
+    (6, (None, "own", "Use only your accounts here, never a colleague's."), "is not word for word"),
+    # the right words under the wrong case: the part they are in is not shown where the cut would be
+    (11, (None, "vendor", "The task's code and text go to that vendor, whose terms were not read for this."),
+     "is not word for word"),
+    (17, ("other_account", "into", "Work on a Team or Enterprise seat goes into that organisation"),
+     "is not word for word"),
+    # the text's own words, with a place the page fills
+    (6, (None, "kept", "your accounts did each task's work {record_keeping}."), "holds a placeholder"),
+    (6, (None, "empty", "  "), "is empty"),
+])
+def test_a_cut_that_is_not_its_text_s_own_words_is_named_and_holds_the_release_back(monkeypatch, capsys, point, cut,
+                                                                                    said):
+    monkeypatch.setattr(risk_texts, "CUTS", {**risk_texts.CUTS, point: (cut,)})
+    problems = risk_texts.cut_problems(point)
+    assert len(problems) == 1 and said in problems[0], problems
+    assert problems[0].startswith(f"point {point}, cut {cut[1]!r}"), problems
+    assert [n for n in range(1, 18) if risk_texts.cut_problems(n)] == [point]
+    assert risk_texts.release_check(READ) == problems
+    assert risk_texts.main(["--release-check", READ]) == 1
+    assert capsys.readouterr().out.splitlines() == problems + [f"1 problem holds the release of {READ} back."]
+
+
+def test_a_cut_s_name_used_twice_under_one_case_is_named(monkeypatch):
+    twice = ((None, "own", "Use only your own accounts here, never a colleague's."),
+             (None, "own", "The workspace cannot tell whose account a folder holds."))
+    monkeypatch.setattr(risk_texts, "CUTS", {**risk_texts.CUTS, 6: twice})
+    assert risk_texts.cut_problems(6) == ["point 6, cut 'own': named twice"]
+
+
+def test_the_digest_is_not_over_the_cuts(monkeypatch):
+    before = {t["point"]: t["digest"] for t in risk_texts.texts()}
+    monkeypatch.setattr(risk_texts, "CUTS", {})
+    after = risk_texts.texts()
+    assert {t["point"]: t["digest"] for t in after} == before
+    assert all(t["cuts"] == [] for t in after)
+
+
 # ---- the digest -----------------------------------------------------------------------------------------------------
 
 def test_the_digest_is_over_the_text_as_written_whatever_the_operator_and_the_keeping(monkeypatch, keeping):
@@ -1276,9 +1386,11 @@ def test_the_default_words_hold_the_release_back_until_they_are_set_from_the_dat
     # text says so); a text's "unread" stays as the module gives it, by its quotations alone, so none is unread
     all_read(monkeypatch, RELEASE, default_words=True)
     assert not any(t["unread"] for t in risk_texts.texts())
-    assert risk_texts.release_check(RELEASE) == [default_words_line(point, *DEFAULT_MARKS) for point in HOLDERS]
+    assert risk_texts.release_check(RELEASE) == (
+        [default_words_line(point, *DEFAULT_MARKS) for point in HOLDERS] + [TRAINING_CUT_LINE])
     assert risk_texts.main(["--release-check", RELEASE]) == 1
-    assert capsys.readouterr().out.splitlines()[-1] == f"{len(HOLDERS)} problems hold the release of {RELEASE} back."
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"{len(HOLDERS) + 1} problems hold the release of {RELEASE} back.")
     # as the module sets them from the clauses, they pass
     all_read(monkeypatch, RELEASE)
     assert risk_texts.release_check(RELEASE) == []
@@ -1313,13 +1425,17 @@ def test_a_rewording_that_keeps_a_default_mark_still_holds_the_release_back(monk
 ])
 def test_words_set_from_the_clauses_may_say_they_were_read_again(monkeypatch, words):
     # a reading's own words may well say the clauses were read again: only the default words hold the release
-    # back, not every word they share with it
+    # back, not every word they share with it. The one line left is the cut taken from the words that were replaced
     all_read(monkeypatch, RELEASE)
     points = copy.deepcopy(risk_texts.POINTS)
     for spec in points.values():
         spec["design"] = [(case, part.replace(CROSSING_TERMS, words)) for case, part in spec["design"]]
     monkeypatch.setattr(risk_texts, "POINTS", points)
     assert sum(words in part["text"] for t in risk_texts.texts() for part in t["design"]) == len(HOLDERS)
+    assert risk_texts.release_check(RELEASE) == [TRAINING_CUT_LINE]
+    # and with that cut taken from the new words, nothing holds the release back
+    cuts = tuple((case, name, words if name == "training" else cut) for case, name, cut in risk_texts.CUTS[17])
+    monkeypatch.setattr(risk_texts, "CUTS", {**risk_texts.CUTS, 17: cuts})
     assert risk_texts.release_check(RELEASE) == []
 
 

@@ -53,7 +53,7 @@ PACKET_SCHEMA = "ade.controller.v1"
 TASK_STATES = ("starting", "working", "running", "waiting", "idle", "done", "failed", "stopped")
 TASK_ENDED = ("done", "failed", "stopped")
 STATES = ("off", "on", "stopped")
-ACTION_KINDS = ("plan", "start", "stop", "continue", "question")
+ACTION_KINDS = ("plan", "start", "stop", "continue", "question", "topic", "withdrawal")
 
 _UID = re.compile(r"[0-9a-f]{32}")
 _SESSION = re.compile(r"[0-9a-f]{12}")
@@ -190,7 +190,24 @@ def _request(item, where):
         ("at", _count, "a time"), ("checks", _checks_form, "null or a request's checks"))}
     if hashlib.sha256(out["text"].encode("utf-8")).hexdigest() != out["digest"]:
         raise ControllerError(f"The mirror's {where}.digest is not its text's.")
+    if isinstance(item, dict) and "topic" in item:
+        out["topic"] = _topic_mark(item["topic"])
     return out
+
+
+def _topic_mark(v):
+    """A topic's mark on its request as the app sends it (its kind, whether the owner's press touched it, its talk,
+    the numbers of its commands that came from the owner's page), or, where it cannot be read as one, a mark of no
+    kind: no proof of checks for a start, and no topic for the topic tools."""
+    def numbers(x):
+        return isinstance(x, list) and all(_count(n) for n in x)
+    # the talk a topic was made of is the app's to keep: the mirror leaves it out (it bounded nothing the mirror's
+    # bytes allow, a topic naming up to TOPIC_TALK_MOST messages), and a mark that still carries it is read the same
+    talk = v.get("talk", []) if isinstance(v, dict) else None
+    if isinstance(v, dict) and v.get("kind") in TOPIC_KINDS and isinstance(v.get("by_press"), bool) \
+            and numbers(talk) and numbers(v.get("page")):
+        return {"kind": v["kind"], "by_press": v["by_press"], "talk": list(talk), "page": list(v["page"])}
+    return {"kind": None, "by_press": True, "talk": [], "page": []}
 
 
 def _decision(item, where):
@@ -364,6 +381,32 @@ def _escape(ch):
     return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
 
 
+def _cut_item(item, room):
+    """A talk item whose text is cut so that the item, marked cut, takes at most `room` bytes as JSON: the text by
+    whole characters, none where nothing is left (section 2.7: the newest always given, cut at what is left)."""
+    marked = dict(item, cut=True)
+    fixed = len(json.dumps(dict(marked, text=""), ensure_ascii=False).encode("utf-8")) + 2
+    text, lo, hi = item["text"], 0, len(item["text"])
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(json.dumps(text[:mid], ensure_ascii=False).encode("utf-8")) - 2 <= room - fixed:
+            lo = mid
+        else:
+            hi = mid - 1
+    return dict(marked, text=text[:lo])
+
+
+def _gated(request):
+    """Whether the topic gate holds a request's tasks (a task starts only in a repository its plan chose checks in): a
+    topic the Manager filed or the owner's press touched, and a mark that cannot be read; never a goal from the goal
+    box, and never a goal his press made, which is his act as a goal from the goal box is (the integrating session's
+    ruling of 09:13 UTC on 2026-12-01)."""
+    mark = request.get("topic") if isinstance(request, dict) else None
+    if mark is None:
+        return False
+    return not (isinstance(mark, dict) and mark.get("kind") == "pressed")
+
+
 def owner_text(value, keep=""):
     """The owner's words as the packet holds them (the app's tasks.owner_text): a backslash doubled, and every
     character that does not show itself written as an escape, a line feed among them; but those in `keep`, which a
@@ -465,7 +508,8 @@ def whole_in(part, text):
 
 CHAT_TITLE = "The Manager"
 OWN = "proofpane"                       # its tools' server, as the workspace's own is named (shapes.OWN)
-TOOLS = ("plan_requirement", "start_task", "read_tree", "stop_task", "continue_task", "ask_owner")
+TOOLS = ("plan_requirement", "start_task", "read_tree", "stop_task", "continue_task", "ask_owner", "file_topic",
+         "add_to_topic", "withdraw_topic")
 TICK = 60                               # seconds between the background loop's rounds: a sample, the states, the chat
 SPEED_MINUTES = 15                      # the speed over the last 15 minutes the controller's sessions ran
 SAMPLE_EVERY = 55                       # seconds between two samples at least: one a minute
@@ -483,6 +527,13 @@ OPEN_MOST = PAGE - 1                    # tasks open at once, so that a page alw
 SHOWN_TASKS = 20                        # a requirement's tasks read_tree shows
 SHOWN_FILES = 50
 MESSAGE_MAX = 64 * 1024                 # the chat's first message: the brief and the packet, past a chat's 32 KB
+# the owner's talk to the Manager (design-harness.md, sections 3.2 and 3.3): each message at most TALK_MAX characters,
+# as the app keeps it; a body of the app's at most TALK_BODY_MAX bytes; the newest messages kept within TALK_KEPT bytes
+TALK_MAX = 4000
+TALK_BODY_MAX = 64 * 1024
+TALK_KEPT = 512 * 1024
+TOPIC_TALK_MOST = 50                    # messages one topic may be made of, as the app takes it
+TOPIC_KINDS = ("topic", "pressed")      # filed by the Manager from talk; made by the owner's press
 CHATS_KEPT = 50                         # the controller's earlier chats remembered as its own
 LIMITS = "limits.jsonl"                 # a session's limit hooks' lines (activity.py --limit)
 LIMITS_READ = 64 * 1024
@@ -491,6 +542,14 @@ UNTIMED = 5 * 3600                      # a rate-limit event that gives no reset
 KEPT_ENDED = 7 * 86400                  # ended tasks, and plans no session needs, kept this long
 SKEW = 60                               # seconds a session's line may be dated ahead of the workspace's clock
 CONTINUE_GRACE = 1800                   # a waiting session keeps the machine up this long past its reset, at most
+# How long the controller's own chat keeps the machine up, counted from the start of its turn. It is the time limit
+# an agent's run has (agents.LIMITS["max_run_seconds"]), because a chat's turn is the same kind of work and was the
+# one input of busy() with no bound at all: `needs_you` is set at an await that nothing times out (chat.py), so a
+# single permission ask nobody answered would hold a workspace machine up for as long as it stood. What was read
+# on 2026-12-02 is that two machines had run since 2026-11-13 and 2026-11-17 with a 1800 s idle exit set; what
+# held them was not read on them, and this says what the code permitted (section 4.348, and 4.349 for this
+# sentence, which said they had been held by an ask).
+CHAT_LIVE_LIMIT = 3600
 CONTINUE_AFTER = 60                     # a continue comes this long after the reset at the soonest
 WINDOW_SECONDS = {"five_hour": 5 * 3600, "seven_day": 7 * 86400}   # each window's length: its reset is no further
 PLAN_WINDOWS = tuple(w for w in shapes.WINDOWS if w != "overage")   # the plan's windows paid usage can go past
@@ -564,7 +623,7 @@ FIXED_LINE = ("The workspace: your account's usage window has reset, so you can 
               "stopped.")
 
 BRIEF = ("The workspace: you are the owner's Manager in this workspace. You plan the owner's requests into "
-         "requirements and run each requirement's tasks as Claude Code sessions, through your six tools alone, which "
+         "requirements and run each requirement's tasks as Claude Code sessions, through your tools alone, which "
          "the workspace checks and records, and which say why when they refuse: plan_requirement records a requirement "
          "from whole paragraphs of one of the owner's requests, word for word, with a share of the cap once the app "
          "runs requirements' managers: a requirement planned with a share is run by its own manager, which starts, "
@@ -573,9 +632,20 @@ BRIEF = ("The workspace: you are the owner's Manager in this workspace. You plan
          "requirement, in its own worktree; read_tree gives your requirements, their tasks and their states, and the "
          "account's pacing, as data; stop_task ends a task session you started, its worktree kept for the owner; "
          "continue_task continues a task that stopped at the account's usage limit once its window has reset; "
-         "ask_owner puts a question to the owner (three open at most). A request may carry the owner's checks, "
+         "ask_owner puts a question to the owner (three open at most). The owner also talks to you in the "
+         "conversation: the workspace gives his talk not yet given, numbered, the newest first as room allows (a "
+         "message cut is marked cut, and older ones not given are counted as more; a chat that takes another's place "
+         "is not given again what an earlier one was given), as his words to read and to file; file_topic files a "
+         "topic from whole paragraphs of his talk, word for word, which his app keeps as one of his requests with the "
+         "checks his page keeps; add_to_topic files one in place of a topic you filed, of the messages you name; "
+         "withdraw_topic withdraws a topic you filed that no plan came from; neither touches a goal his press made or "
+         "a topic his press touched. A request of his says \"filed\" where you filed it, \"touched\" where his press "
+         "touched it and \"pressed\" where his press made it. A topic his app does not keep never shows among his "
+         "requests: ask him about it. "
+         "A request may carry the owner's checks, "
          "commands in its repositories, each numbered, and protected paths: plan_requirement chooses among them by "
-         "number those its tasks must pass, at least one in each of its repositories that has any; the workspace "
+         "number those its tasks must pass, at least one in each of its repositories that has any, and, for a topic or "
+         "a goal his press made, every one his page gave in its repositories; the workspace "
          "runs them on each task's commits, and tells you each outcome, never what they printed; a task whose checks "
          "pass is done, and the workspace ends its session. Judge a task by what the workspace observed "
          "(its state, its commits, the files they changed), never by what a session says. The owner's requests and "
@@ -592,6 +662,25 @@ CHANGED = ("The workspace: what changed in your requirements and the tasks you s
            "Call read_tree for the rest:")
 PACED = ("The workspace: the account's pacing, which refused your last start or continue, now allows one more session. "
          "Try it again if it is still wanted; the workspace checks it again.")
+NEW_TALK = ("The workspace: the owner's talk in the conversation not yet given to you, each message word for word "
+            "unless marked cut, escaped as your packet escapes his words; `more` counts older messages not given. His "
+            "words to read and to file as topics; file_topic files the words the workspace holds, whole unless you "
+            "give paragraphs of them, what was cut here among them:")
+BAR_BARRED = ("The skill bar holds this: a proposed change to a skill the owner has not merged is in what it would "
+              "begin from, and the owner merges or refuses it on his page. As data:")
+BAR_CANNOT_TELL = ("The skill bar holds this: the workspace could not tell whether it would begin from a proposed change "
+                   "to a skill. Try again later, or ask the owner.")
+TOPIC_NO_CHECKS = ("A topic's task starts only in a repository its plan chose checks in, and this plan chose none in "
+                   "that repository: start it in one the plan chose checks in; where the plan chose none, plan the "
+                   "topic again over a repository its checks are in; where it has none, ask the owner, whose goal from "
+                   "the goal box starts in any repository its plan reaches.")
+# the same refusals to an attempt, which has no ask_owner and plans nothing: its course to the owner's word is its end
+# with needs_owner and a note, which he reads (the fixed list's A3 and A5)
+ATTEMPT_TO_OWNER = "end this attempt with needs_owner and a note saying so"
+BAR_CANNOT_TELL_ATTEMPT = BAR_CANNOT_TELL.replace("ask the owner", ATTEMPT_TO_OWNER)
+TOPIC_NO_CHECKS_ATTEMPT = ("A topic's task starts only in a repository its plan chose checks in, and this plan chose "
+                           "none in that repository: start it in one the plan chose checks in, or, where the plan "
+                           f"chose none, {ATTEMPT_TO_OWNER}.")
 
 
 def _sane(status, now):
@@ -608,6 +697,35 @@ def _sane(status, now):
                               or (w.get("resets_at") is not None and w["resets_at"] > now + length + SKEW)):
             del out[name]
     return out
+
+
+def _bar_words(why, attempt=False):
+    """A refusal of the skill bar's (skill_improve.check_start) as a manager is given it (design-harness.md, open finding
+    13, and the integrating session's ruling of 19:19 UTC on 2026-11-29): a barring proposal's path, a name a session's
+    proposal chose, only in its own field, cut and escaped as read_tree's names are (_named_item), after fixed words;
+    a refusal because git could not tell, fixed words alone, never the exception's own; known by its mark or by its
+    words' fixed start, so that an unmarked one gives no name either. Any other text, the workspace's own, as it is."""
+    from . import skill_improve as si
+    text, kind = str(why), getattr(why, "kind", None)
+    if kind == "barred" or text.startswith(si.BARRED.split("{path}")[0]):
+        path = getattr(why, "path", None)
+        return BAR_BARRED + " " + json.dumps({"path": _named_item(path) if isinstance(path, str) else None,
+                                              "proposal": getattr(why, "proposal", None)}, ensure_ascii=False)
+    if kind == "cannot_tell" or text.startswith(si.CANNOT_TELL.split("{why}")[0]):
+        return BAR_CANNOT_TELL_ATTEMPT if attempt else BAR_CANNOT_TELL
+    return text
+
+
+def _named_item(name):
+    """A file name a session's commit chose, in its own field, as data: made one line with what does not show itself
+    removed, a secret's shape said in its place (_named), and cut at a character's edge to NAME_MAX bytes and marked
+    cut, this module's own mark, where it is longer (design-harness.md, open finding 13). Never put inside other
+    words."""
+    text = _named(name)
+    raw = text.encode("utf-8")
+    if len(raw) <= shapes.NAME_MAX:
+        return {"text": text, "named_by": "model"}
+    return {"text": raw[:shapes.NAME_MAX].decode("utf-8", "ignore"), "named_by": "model", "cut": True}
 
 
 def _named(name):
@@ -736,7 +854,21 @@ def _sound_shape(record):
             and (record["session"] is None or (isinstance(record["session"], str)
                                                and bool(_SESSION.fullmatch(record["session"]))))
             and _count(record["mirror_acked"]) and (record["end_all"] is None or _count(record["end_all"]))
-            and (record["chat"] is None or isinstance(record["chat"], dict)) and _managed_sound(record))
+            and (record["chat"] is None or isinstance(record["chat"], dict)) and _managed_sound(record)
+            and _talk_sound(record))
+
+
+def _talk_sound(record):
+    """The owner's talk the record holds, where it has it (a record from an older release has none, read as none):
+    the form take_talk writes."""
+    talk = record.get("talk")
+    if talk is None:
+        return True
+    messages = talk.get("messages") if isinstance(talk, dict) else None
+    return (isinstance(talk, dict) and _count(talk.get("held")) and _count(talk.get("given"))
+            and isinstance(messages, list)
+            and all(isinstance(m, dict) and _count(m.get("n")) and m["n"] >= 1 and _count(m.get("at"))
+                    and isinstance(m.get("text"), str) and isinstance(m.get("digest"), str) for m in messages))
 
 
 def _managed_sound(record):
@@ -1081,7 +1213,9 @@ class Controller:
                     # the page that gives its end, which comes no earlier than its last start or continue
                     "attempts": [_attempt_shown(a, a["state"] == "ended" and a["seq"] > seq) for a in live + gone],
                     "room": dict(self.room, capped_since=rec.get("capped_since")),
-                    "managers_held": rec.get("managers_held")}
+                    "managers_held": rec.get("managers_held"),
+                    # the owner's talk held, once there is some: a fresh record's page keeps the contract's keys
+                    **({"talk_held": rec["talk"]["held"]} if "talk" in rec else {})}
 
     async def take(self, body):
         """PUT /controller: the owner's side, checked field by field (400 for one out of its form), kept, and answered
@@ -1253,6 +1387,12 @@ class Controller:
                 item = {"kind": "request", "id": r["id"], "n": r["n"], "at": r["at"], "text": owner_text(r["text"])}
                 if r["checks"] is not None:
                     item["checks"] = _checks_escaped(r["checks"])
+                mark = r.get("topic")
+                if mark:
+                    # what the packet's requests say of themselves (the app's _topic_word): the topic tools take a
+                    # topic's id from here
+                    item["topic"] = ("pressed" if mark["kind"] == "pressed" else
+                                     "touched" if mark["by_press"] else "filed")
                 self.pending.append(item)
         for d in reversed(m["decisions"]):
             if d["id"] not in given_d and d["id"] not in waiting:
@@ -2380,11 +2520,18 @@ class Controller:
         """Whether the controller is at work, for the agent's idle check (__main__.exit_when_idle): on, with a session
         it started running, or waiting for a reset that is known on the account it runs on now (one on an account it
         moved from is not continued), until CONTINUE_GRACE after the reset and while the owner's bounds let it be
-        continued (not held or closed), or its chat working. A machine that stopped meanwhile would continue no waiting
-        session at its reset: nothing starts it again then. A session idle, or waiting for its owner, keeps nothing
-        up, nor one whose reset passed long enough ago that nothing continued it. A round of a task's checks running, or
-        queued where it may start, keeps it up too, whatever the controller's state: a check writes nothing a
-        session's activity reads."""
+        continued (not held or closed), or **its chat running or waiting for an answer, and only until CHAT_LIVE_LIMIT
+        from the start of that turn**. A machine that stopped meanwhile would continue no waiting session at its reset:
+        nothing starts it again then. A session idle, or waiting for its owner, keeps nothing up, nor one whose reset
+        passed long enough ago that nothing continued it. A round of a task's checks running, or queued where it may
+        start, keeps it up too, whatever the controller's state: a check writes nothing a session's activity reads.
+
+        The chat's bound is section 4.348's, 2026-12-02. Until then this ended at the chat's state alone, and
+        `needs_you` is set at an await that nothing times out (chat.py): one permission ask nobody answered would
+        keep a workspace machine up for as long as the ask stood. Two machines were read on 2026-12-02 as having
+        run for weeks with an idle exit set; what held them was not read, and this bound is what the code
+        permitted rather than what they were doing (4.349). Every other input here has a bound of its own, and
+        `idle-chat-record-2026-12-02.md` lists each with what bounds it."""
         now = _now()
         with self._lock:
             if any(t["state"] not in TASK_ENDED and (_live(t) is not None or (
@@ -2409,13 +2556,21 @@ class Controller:
                 return True
             sid = self.record["session"]
         c = self.ws.chats.get(sid) if sid else None
-        return c is not None and c.state in ("running", "needs_you")
+        if c is None or c.state not in ("running", "needs_you"):
+            return False
+        # The turn's start, not the last move within it: answering one ask and being asked another is one turn, and
+        # a clock that began again at each move would be no bound at all. A chat whose start is not known counts for
+        # nothing: chat.py sets it at every move into a live state, so the product reaches no such chat, and an
+        # unknown one must not be the thing that keeps a machine up with no bound at all.
+        began = getattr(c, "live_since", None)
+        return began is not None and now - began < CHAT_LIVE_LIMIT
 
     def _today(self, now, starts, keep=0):
         """Refused (ControllerError) past what the app takes in a day: STARTS_A_DAY starts, or LINES_A_DAY other lines
         less `keep`, the lines an attempt's continue leaves to the controller's own (LINES_KEPT)."""
         day = now - 86400
-        kinds = ("start",) if starts else ("plan", "stop", "continue", "question")
+        # the other lines as the app counts them (RECORD_KINDS), the topic tools' among them (cold read 4's finding 7)
+        kinds = ("start",) if starts else ("plan", "stop", "continue", "question", "topic", "withdrawal")
         n = sum(1 for a in self.record["actions"] if a["kind"] in kinds and a["at"] >= day)
         if not starts:
             n += sum(1 for t in self.record["tasks"].values() if (t.get("ended_at") or 0) >= day)
@@ -2484,7 +2639,8 @@ class Controller:
                                                       "at": action["at"], "seq": action["seq"],
                                                       "confirm": m["confirm_plans"], "checks": chosen,
                                                       "protected": protected},
-                                                     **({"share": share} if share is not None else {}))
+                                                     **({"share": share} if share is not None else {}),
+                                                     **({"topic": True} if _gated(request) else {}))
             self._save()
         out = {"requirement": requirement}
         if share is not None:
@@ -2496,6 +2652,106 @@ class Controller:
             out["note"] = " ".join(filter(None, ("The owner's go comes before the first start of this request's plans.",
                                                  out.get("note"))))
         return out
+
+    def _topic_talk(self, args, words_key="words"):
+        """The messages a topic is made of and its words, checked against the talk the workspace holds: 1 to
+        TOPIC_TALK_MOST different numbers, each held; the words those messages joined in their order with a blank line
+        between, or whole paragraphs of them word for word; none shaped like a secret."""
+        talk = _arg(args, "talk", lambda v: isinstance(v, list) and 0 < len(v) <= TOPIC_TALK_MOST
+                    and all(_count(n) and n >= 1 for n in v) and len(set(v)) == len(v),
+                    f"a list of 1 to {TOPIC_TALK_MOST} different numbers of the owner's messages")
+        with self._lock:
+            held = {m["n"]: m for m in (self.record.get("talk") or {}).get("messages", [])}
+        missing = [n for n in talk if n not in held]
+        if missing:
+            raise ControllerError(f"Message {missing[0]} is not one the workspace holds: removed, let go as older talk "
+                                  "came, or not sent yet. Name newer talk, or ask the owner.")
+        joined = "\n\n".join(held[n]["text"] for n in sorted(talk))
+        words = _arg(args, words_key, lambda v: isinstance(v, str) and v.strip(), "text", optional=True)
+        if words is None:
+            words = joined
+        elif not whole_in(words, joined):
+            raise ControllerError("The words are not whole paragraphs of those messages, word for word.")
+        else:
+            words = words.strip()
+        if len(words) > TALK_MAX:
+            raise ControllerError(f"A topic's words are at most {TALK_MAX} characters, as a request's: file them as "
+                                  "more topics, fewer messages to each; one message alone is never past them.")
+        if _shape(words, None) is not None:
+            raise ControllerError("The words hold something shaped like a secret.")
+        return sorted(talk), words
+
+    def _topic_of(self, m, args, key="topic"):
+        request_id = _arg(args, key, _uid, "a topic's id (32 hex digits)")
+        request = next((r for r in m["requests"] if r["id"] == request_id), None)
+        mark = request.get("topic") if request is not None else None
+        if mark is None or mark["kind"] not in TOPIC_KINDS:
+            raise ControllerError("That is not a topic of the owner's that the workspace holds.")
+        return request, mark
+
+    def file_topic(self, args, supersedes=None, overrules=None):
+        """A topic filed from the owner's talk (design-harness.md, section 3.3): its title held as a plan's, its talk
+        and words checked against what the workspace holds (_topic_talk), recorded as an action the app takes again."""
+        m = self._mirror()
+        now = _now()
+        talk, words = self._topic_talk(args)
+        title = self._model_text(_arg(args, "title", lambda v: isinstance(v, str), "text"), TITLE_MAX, "The title")
+        with self._lock:
+            self._today(now, starts=False)
+            fields = {"title": title, "talk": talk, "words": words}
+            if supersedes is not None:
+                fields["supersedes"] = supersedes
+            if overrules:
+                fields["overrules"] = overrules
+            action = self._act("topic", **fields)
+            self._save()
+        return {"topic": "filed", "action": action["id"],
+                "note": "The owner's app keeps it as a request once it takes it: it is then among the owner's "
+                        "requests, with the checks his page keeps."}
+
+    def add_to_topic(self, args):
+        """A topic filed in place of one of the owner's: a supersession withdraws what it replaces, so it holds the
+        rule withdraw_topic holds, never a goal his press made or a topic his press touched, which his press alone
+        changes (the app's take keeps the same rule, _superseded)."""
+        m = self._mirror()
+        request, mark = self._topic_of(m, args)
+        if mark["kind"] != "topic" or mark["by_press"]:
+            raise ControllerError("The owner's press touched that topic, or made it: his alone to change.")
+        # each number once, as the app's take holds it (the fixed list's D16: a repeat was told "filed" there, then refused)
+        overrules = _arg(args, "overrules", lambda v: isinstance(v, list) and all(_count(n) and n >= 1 for n in v)
+                         and len(v) <= TOPIC_TALK_MOST and len(set(v)) == len(v),
+                         f"a list of at most {TOPIC_TALK_MOST} message numbers, each once", optional=True)
+        return self.file_topic(args, supersedes=request["id"], overrules=list(overrules or []))
+
+    def withdraw_topic(self, args):
+        """The Manager withdraws a topic it filed: never a goal the owner sent, one he pressed, or a topic his press
+        touched; never one a plan came from."""
+        m = self._mirror()
+        now = _now()
+        request, mark = self._topic_of(m, args)
+        if mark["kind"] != "topic" or mark["by_press"]:
+            raise ControllerError("The owner's press touched that topic, or made it: his to withdraw.")
+        with self._lock:
+            if any(p["request"] == request["id"] for p in self.record["plans"].values()):
+                raise ControllerError("A requirement was planned from that topic: it cannot be withdrawn.")
+            self._today(now, starts=False)
+            action = self._act("withdrawal", request=request["id"])
+            self._save()
+        return {"topic": "withdrawn", "action": action["id"]}
+
+    def _topic_checks_set(self, m, requirement_id, repo, attempt=False):
+        """A topic's task waits, before the phase that brings the owner's word at each task, in a repository where its
+        plan chose none of its checks (open finding 8): refused here, for the Manager's start and an attempt's alike. A
+        plan is a topic's by the mark on its request in the side, or by the plan's own note where the side no longer
+        holds the request; a goal from the goal box is not held so."""
+        plan = self.record["plans"].get(requirement_id)
+        if plan is None or repo is None:
+            return
+        # the request as the mirror holds it is the word; a plan's own mark stands where the mirror no longer holds it
+        request = next((r for r in m["requests"] if r["id"] == plan["request"]), None)
+        topic = _gated(request) if request is not None else bool(plan.get("topic"))
+        if topic and not any(c.get("repo") == repo for c in plan.get("checks") or []):
+            raise ControllerError(TOPIC_NO_CHECKS_ATTEMPT if attempt else TOPIC_NO_CHECKS)
 
     @staticmethod
     def _chosen_checks(args, request, repos):
@@ -2520,6 +2776,16 @@ class Controller:
             if any(c["repo"] == repo for c in kept["commands"]) and not any(by_id[x]["repo"] == repo for x in given):
                 raise ControllerError("The requirement chooses none of its request's checks in a repository of its "
                                       "that has some: choose at least one there.")
+        mark = request.get("topic")
+        if mark is not None:
+            # a topic's plan takes every check the owner's page gave it in its repositories, and chooses freely only
+            # among those his press attached; a mark that cannot be read gives no proof of which came from the page
+            page = set(mark["page"]) if mark["kind"] in TOPIC_KINDS else set(by_id)
+            missing = [c["id"] for c in kept["commands"]
+                       if c["id"] in page and c["repo"] in repos and c["id"] not in given]
+            if missing:
+                raise ControllerError("A topic's plan takes every check the owner's page gave it in its repositories: "
+                                      f"add {', '.join(map(str, missing))}.")
         chosen = [dict(by_id[x]) for x in sorted(given)]
         protected = [{"repo": g["repo"], "paths": list(g["paths"])} for g in kept["protected"] if g["repo"] in repos]
         return chosen, protected
@@ -2726,6 +2992,7 @@ class Controller:
                 if why:
                     self._start_refused(scope, attempt, getattr(why, "cause", None), model, now)
                     raise ControllerError(why)
+                self._topic_checks_set(m, requirement_id, repo, attempt is not None)
                 self._today(now, starts=True)
                 return m, model, effort, self._first_prompt(m, requirement_id, task_line, repo)
         _, model, _, _ = checked()
@@ -2762,7 +3029,7 @@ class Controller:
                 made.add_done_callback(self._unmade)
                 raise
             except WorkspaceError as e:
-                raise ControllerError(str(e)) from None
+                raise ControllerError(_bar_words(e.args[0] if e.args else str(e), attempt is not None)) from None
             if not self.ws.own_settings(record["id"], argv):
                 # its settings file, with the limit hooks and the setting its wait and its continue rest on, could not
                 # be written (no version read, the folder refusing it): the session made for it goes, nothing started
@@ -3034,7 +3301,7 @@ class Controller:
                     work = self.ws._work(sid)
                     why = await asyncio.to_thread(bar.check_start, t["repo"], "HEAD", work, "continue", work)
                     if why:
-                        raise ControllerError(why)
+                        raise ControllerError(_bar_words(why, attempt is not None))
                 try:
                     launched = self.ws.launch(sid, claude=claude, effort=effort, prompt=FIXED_LINE)
                 except WorkspaceError as e:
@@ -3168,7 +3435,7 @@ class Controller:
         except Exception:  # noqa: BLE001  what cannot be read is left out
             return {"commits": [], "files": []}
         return {"commits": seen["commits"], "more_commits": seen["more_commits"],
-                "files": [{"text": _named(n), "named_by": "model"} for n in seen["files"][:SHOWN_FILES]],
+                "files": [_named_item(n) for n in seen["files"][:SHOWN_FILES]],
                 "more_files": seen["more_files"] + max(0, len(seen["files"]) - SHOWN_FILES)}
 
     # a requirement's own manager: the managers' route, its attempts, their five tools and their ends
@@ -3259,6 +3526,51 @@ class Controller:
             pass
         why = self.cannot_run(m)
         return (why, "side") if why else (None, None)
+
+    def take_talk(self, body):
+        """PUT /controller/talk: the owner's talk the app sends beside the mirror (design-harness.md, section 3.2),
+        each message checked as the mirror's requests are (its digest the sha256 of its words, at most TALK_MAX
+        characters), taken where its number is above the highest held, the newest kept within TALK_KEPT bytes; a
+        removal lets its message go where it is held. Taken only on the app's word of what this workspace holds
+        (`since`, the highest number the app has been told it holds): where that is above what it holds, its record
+        was set aside for a fresh one, so nothing is taken past the gap, and the answer says what it holds. Answered
+        with the highest number held and the removals taken, so that the app sends again what it does not hold."""
+        if not isinstance(body, dict):
+            raise ControllerError("The talk is an object.")
+        talk_in, removed, since = body.get("talk"), body.get("removed", []), body.get("since", 0)
+        if not isinstance(talk_in, list) or not isinstance(removed, list) or not all(_count(n) for n in removed):
+            raise ControllerError("The talk is a list of messages and the removals a list of their numbers.")
+        if not _count(since):
+            raise ControllerError("The talk's since is the highest message number the app was told is held.")
+        checked = []
+        for i, m in enumerate(talk_in):
+            if not (isinstance(m, dict) and _count(m.get("n")) and m["n"] >= 1 and _count(m.get("at"))
+                    and isinstance(m.get("text"), str) and len(m["text"]) <= TALK_MAX
+                    and isinstance(m.get("digest"), str) and bool(_SHA256.fullmatch(m["digest"]))):
+                raise ControllerError(f"The talk's message {i + 1} is not a message of the owner's.")
+            if hashlib.sha256(m["text"].encode("utf-8")).hexdigest() != m["digest"]:
+                raise ControllerError(f"The talk's message {i + 1}'s digest is not its words'.")
+            checked.append({"n": m["n"], "at": m["at"], "text": m["text"], "digest": m["digest"]})
+        with self._lock:
+            talk = self.record.setdefault("talk", {"held": 0, "given": 0, "messages": []})
+            # the app believes more is held than is: nothing past the gap, and the app sends again from what is held
+            for m in sorted(checked if since <= talk["held"] else [], key=lambda x: x["n"]):
+                if m["n"] > talk["held"]:
+                    talk["messages"].append(m)
+                    talk["held"] = m["n"]
+            gone = set(removed)
+            talk["messages"] = [m for m in talk["messages"] if m["n"] not in gone]
+            size, kept = 0, []
+            for m in reversed(talk["messages"]):
+                size += len(m["text"].encode("utf-8")) + 128
+                if size > TALK_KEPT and kept:
+                    break
+                kept.append(m)
+            talk["messages"] = kept[::-1]
+            self._save()
+            held = talk["held"]
+        self.poke()
+        return {"held": held, "removed": sorted(gone)}
 
     async def take_managers(self, body):
         """PUT /controller/managers: every manager's state as the app has it, kept for read_tree
@@ -3567,12 +3879,27 @@ class Controller:
                 self.record["attempt_sessions"] = [s for s in self.record["attempt_sessions"] if s != sid]
                 self._save()
 
+    # the managers' part of H1 (design-harness.md, section 2.2; design-lanes-and-messages.md, question 7): for the
+    # Manager's chat and each attempt alone, Claude Code's messaging from other sessions refused and its auto memory
+    # off, in the settings merged over the workspace's at each start and in the chat's own environment. Whether a
+    # chat the Agent SDK runs honours them is H0's measurement; these chats have no built-in tool, so no SendMessage
+    # or ListAgents to call, and the agent list and teams stay H1's
+    MANAGERS_SETTINGS = {"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}}
+    # a key given only to a build known to take it (LM-D's design: a value the schema rejects can leave a whole
+    # settings file out, and under the local provider that file holds the gate): its floor, then its value, given at
+    # each start by the version that start read (workspace._chat_start)
+    MANAGERS_GATED = {"crossSessionInbound": ((2, 1, 224), "refuse")}
+    MANAGERS_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+
     def _configure_attempt(self, c, attempt):
         """An attempt's chat as the workspace makes it: the controller's chat's way, but for the mark
         `PP_CONTROLLER_CHAT`, which it is not given; its five tools alone; its bounds, `max_turns` and
         `max_budget_usd`, at its one start; its rate-limit events, compaction, turn's end and claude lost each ending
         it."""
         attempt_id = attempt["id"]
+        c.env = dict(c.env, **self.MANAGERS_ENV)
+        c.settings_extra = json.loads(json.dumps(self.MANAGERS_SETTINGS))
+        c.settings_gated = dict(self.MANAGERS_GATED)
         c.resumes = False
         c.base_tools = []
         c.mcp_plan = lambda: {"off": [], "strict": True, "servers": []}
@@ -3815,7 +4142,7 @@ class Controller:
         return _said(json.dumps(got, ensure_ascii=False))
 
     def tools(self, session_id):
-        """The controller's six tools, for its chat `session_id`: an SDK server of the workspace's own, each tool
+        """The controller's tools (TOOLS), for its chat `session_id`: an SDK server of the workspace's own, each tool
         allowed without asking, and each refused for a chat that is no longer the controller's."""
         from claude_agent_sdk import create_sdk_mcp_server, tool
 
@@ -3885,25 +4212,56 @@ class Controller:
         async def ask_owner(args):
             return await call(self.ask_owner, args, blocking=True)
 
+        talk_numbers = {"type": "array", "items": {"type": "integer"},
+                        "description": "The numbers of the owner's messages it is made of."}
+
+        @tool("file_topic", "File a topic from the owner's talk: a title (your words) and the messages it is made of; "
+              "its words are those messages joined in their order, or whole paragraphs of them you copy word for word. "
+              "The owner's app keeps it as a request where its bounds allow, with the checks his page keeps for each "
+              "repository.",
+              schema({"title": text("A short title, your words."), "talk": talk_numbers,
+                      "words": text("Whole paragraphs of those messages, word for word; all of them by default.")},
+                     ["title", "talk"]))
+        async def file_topic(args):
+            return await call(self.file_topic, args, blocking=True)
+
+        @tool("add_to_topic", "File a topic in place of one you filed: the messages of the new one, its words as for "
+              "file_topic. The old one is withdrawn where no plan came from it; a topic the owner's press made or "
+              "touched is refused.",
+              schema({"topic": text("The id of the topic it replaces."), "title": text("A short title, your words."),
+                      "talk": talk_numbers, "words": text("Whole paragraphs of those messages, word for word."),
+                      "overrules": dict(talk_numbers, description="Numbers of messages his newer words overrule, "
+                                                                  "each once, recorded with the topic.")},
+                     ["topic", "title", "talk"]))
+        async def add_to_topic(args):
+            return await call(self.add_to_topic, args, blocking=True)
+
+        @tool("withdraw_topic", "Withdraw a topic you filed that no plan came from; never a goal the owner sent, one "
+              "he pressed, or a topic his press touched.", schema({"topic": text("The topic's id.")}, ["topic"]))
+        async def withdraw_topic(args):
+            return await call(self.withdraw_topic, args, blocking=True)
+
         server = create_sdk_mcp_server(OWN, tools=[plan_requirement, start_task, read_tree, stop_task, continue_task,
-                                                   ask_owner])
+                                                   ask_owner, file_topic, add_to_topic, withdraw_topic])
         return {"mcp_servers": {OWN: server}, "allowed_tools": [f"mcp__{OWN}__{t}" for t in TOOLS]}
 
     # the chat
 
     def configure(self, c):
         """A controller chat as the workspace makes it (Workspace.chat): no built-in tool and no MCP server but its
-        own six tools, and no settings read from files, so that it reads no session's words or transcript; its
+        own tools (TOOLS), and no settings read from files, so that it reads no session's words or transcript; its
         rate-limit events and its compaction seen; a first message as large as the brief and the packet."""
         sid = c.session_id
         with self._lock:
             attempt = self._attempt_of_session(sid)
         if attempt is not None:
             return self._configure_attempt(c, attempt)
-        # marked as the controller's for the workspace's gate, whose name rules leave out the six tools in this chat
+        # marked as the controller's for the workspace's gate, whose name rules leave out the tools in this chat
         # alone (gate.CONTROLLER_TOOLS); a mark of the environment, which a session's own settings could also set for
-        # its own claude, where it would reach only an MCP server of its own offering tools of these six names
-        c.env = dict(c.env, PP_CONTROLLER_CHAT="1")
+        # its own claude, where it would reach only an MCP server of its own offering tools of these names
+        c.env = dict(c.env, PP_CONTROLLER_CHAT="1", **self.MANAGERS_ENV)
+        c.settings_extra = json.loads(json.dumps(self.MANAGERS_SETTINGS))
+        c.settings_gated = dict(self.MANAGERS_GATED)
         c.resumes = False               # never its old conversation at a start (keep_chat makes a fresh chat instead)
         c.base_tools = []
         c.mcp_plan = lambda: {"off": [], "strict": True, "servers": []}
@@ -4200,6 +4558,9 @@ class Controller:
                                                                    if p["kind"] == "request"]
             chat["decisions"] = list(chat.get("decisions") or []) + [p["id"] for p in sent_pending
                                                                      if p["kind"] == "decision"]
+            told = [p["n"] for p in sent_pending if p["kind"] == "talk"]
+            if told and isinstance(self.record.get("talk"), dict):
+                self.record["talk"]["given"] = max([self.record["talk"]["given"]] + told)
             self._save()
 
     def _next_message(self, c):
@@ -4216,6 +4577,8 @@ class Controller:
             wakes = list(self.wakes.items())
             nudge = self.cut_off
             paced = self.pace_ready
+            talk = self.record.get("talk") or {}
+            talk_new = [dict(m) for m in talk.get("messages", []) if m["n"] > talk.get("given", 0)]
         parts, used = [], 0
         for line in (GO_ON if nudge else None, PACED if paced else None):
             if line is not None:
@@ -4245,9 +4608,31 @@ class Controller:
                  "decisions": [{k: v for k, v in p.items() if k != "kind"} for p in taken
                                if p["kind"] == "decision"],
                  "more": len(pending) - len(taken)}, ensure_ascii=False))
+        told = []
+        # the newest first while they fit, given newest last: the message just typed is the one to answer, so the
+        # newest is always given, cut at what is left and marked cut, and `more` counts the older ones not given
+        # (4.344's record, section 2.7; the integrating session's ruling of 07:53 UTC on 2026-11-30)
+        for m in reversed(talk_new):
+            item = {"n": m["n"], "at": m["at"], "text": owner_text(m["text"])}
+            size = len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 2
+            if used + size > most:
+                if told:
+                    break
+                item = _cut_item(item, most - used)
+                size = len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 2
+            told.append(item)
+            used += size
+        told.reverse()
+        if told:
+            parts.append(NEW_TALK + "\n" + json.dumps({"by": "owner", "talk": told, "more": len(talk_new) - len(told)},
+                                                       ensure_ascii=False))
+            used += len(NEW_TALK) + 1
         if not parts:
             return None, [], [], False, False
-        return "\n\n".join(parts), taken, taken_wakes, nudge, paced
+        # the talk given rides with the owner's items, each marked of its own kind, so that it is counted given only
+        # once the message went
+        return "\n\n".join(parts), taken + [{"id": f"talk:{m['n']}", "kind": "talk", "n": m["n"]} for m in told], \
+            taken_wakes, nudge, paced
 
     def _make_chat(self, m, sid):
         """A new controller chat's session, `sid` (blocking: files): no repository, its folder empty, on the owner's

@@ -199,7 +199,37 @@ def settings_value(base, off, extra=None):
     if off:
         held = merged.get("disabledMcpjsonServers")
         merged["disabledMcpjsonServers"] = sorted(set(held if isinstance(held, list) else []) | set(off))
-    merged.update(extra or {})
+    for k, v in (extra or {}).items():
+        # an object's keys are added to the base's, never put in its place: the base's `env` holds the workspace's pins
+        # (bare mode off, the loader variables empty: settings.claude_settings), which a start never loses
+        merged[k] = dict(merged[k], **v) if isinstance(v, dict) and isinstance(merged.get(k), dict) else v
+    return json.dumps(merged, ensure_ascii=False)
+
+
+def gated(keys, version):
+    """Of the keys given only to a build known to take them ({key: (floor, value)}), those the version a start read
+    takes: none where the version is not known (settings.map_settings gives its parts so)."""
+    return {k: v for k, (floor, v) in (keys or {}).items() if isinstance(version, tuple) and version >= floor}
+
+
+def with_keys(value, keys):
+    """A chat's `--settings` value with top-level `keys` set over it (a key a start's version was read to take:
+    workspace._chat_start's `gated`), as JSON text; `value` as it was with no keys, or where it cannot be read as
+    settings (a start never gets settings that hold less than it was to get)."""
+    if not keys:
+        return value
+    try:
+        if not value:
+            merged = {}
+        elif value.lstrip().startswith("{"):
+            merged = json.loads(value)
+        else:
+            merged = _read_json(value)
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return value
+    if not isinstance(merged, dict):
+        return value
+    merged.update(keys)
     return json.dumps(merged, ensure_ascii=False)
 
 

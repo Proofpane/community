@@ -6,6 +6,13 @@ import { browser } from "../shellTestkit";
 import { ControllerPanel } from "./ControllerPanel";
 import { forgetPage } from "./RiskTerms";
 
+// whether the page can sign with a passkey (passkey.ts's signsHere: a browser at the server's own address), as each
+// case sets it: jsdom has no passkeys when the page's code loads, so the answer is stood in for
+const sign = vi.hoisted(() => ({ here: true }));
+vi.mock("../passkey", async (original) => ({
+  ...(await original<typeof import("../passkey")>()), signsHere: () => sign.here,
+}));
+
 // The controller's panel in the control view, read against the controller routes a server of the test's own
 // answers. The panel reads its view every 3 seconds while the page is visible;
 // the tests run on fake timers. Each action (on/off/stop/end-all, a goal, a hold, a close, an answer, a decision) is a
@@ -52,9 +59,20 @@ const CONTROLLER = (over: Dict = {}): Dict => ({
   read_error: null, read_error_at: null, mirror_error: null, mirror_error_at: null, ...over,
 });
 
+const OWN = "Use only your own accounts here, never a colleague's.";
+const SEVERAL = "Nothing of Anthropic's that was read allows using several of your own accounts in turn to go "
+  + "past one account's limits";
 const RISKS = { texts: [{ point: 7, title: "Automated use of your account",
   design: [{ text: "Turning the controller on is an automated use of your account.", case: null }], quotations: [],
-  unread: false, digest: "d7" }] };
+  unread: false, digest: "d7" },
+  // risk point 6, whose cut stands by the Manager's account: its own words, and the rest behind its i
+  { point: 6, title: "Adding a Claude Code account",
+    design: [{ text: `${OWN} The workspace cannot tell whose account a folder holds.`, case: null }], quotations: [],
+    unread: false, digest: "d6", cuts: [{ case: null, name: "own", text: OWN }] },
+  // risk point 2, the relay among the person's accounts, whose cut stands at a change of the Manager's account
+  { point: 2, title: "The relay among your accounts",
+    design: [{ text: `${SEVERAL}. Several of your accounts in turn is not that.`, case: null }], quotations: [],
+    unread: false, digest: "d2", cuts: [{ case: null, name: "several", text: SEVERAL }] }] };
 
 function serve() {
   srv = { controller: null, requests: [], requirements: [], other_sessions: [], questions: [], decisions: [],
@@ -111,6 +129,7 @@ function serve() {
 beforeEach(() => {
   vi.useFakeTimers();
   visible = true;
+  sign.here = true;
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (visible ? "visible" : "hidden") });
   localStorage.setItem("pp-open-token", "test-token.sig");
   browser();
@@ -1342,6 +1361,15 @@ describe("a linked session as the Manager", () => {
   it("a silent holder: goals sent wait for it", async () => {
     await mount(() => { srv.controller = CONTROLLER(); srv.holder = HOLDER({ silent: true }); });
     expect(linked().textContent).toContain("goals sent wait for it");
+    expect(linked().textContent).toContain("Not heard from since ");
+  });
+
+  it("says when a holder was last heard from only of one gone silent: the time moves at each of its posts", async () => {
+    // the summary's stamp of the view leaves that time out unless the holder is silent (ade/summary.py, _drawn):
+    // drawn of a holder that is heard from, it would stand stale between two moves of the stamp
+    await mount(() => { srv.controller = CONTROLLER(); srv.holder = HOLDER(); });
+    expect(linked().textContent).toContain("The Manager is the linked session");
+    expect(linked().textContent).not.toMatch(/heard/i);
   });
 
   it("while a linked session holds the role, a goal is reviewed, then signed to it, its words alone", async () => {
@@ -1445,5 +1473,112 @@ describe("a linked session as the Manager", () => {
     const p = (sent("POST", "/api/ade/controller/requests") as Dict).payload as Dict;
     const life = Number(p.expires_at) - Number(p.created_at);
     expect(life > 7000 && life <= 7200).toBe(true);
+  });
+
+  // later list 572: reading the linked sessions sets the Manager up (the app makes its row at that read), and the
+  // panel then draws its whole self; the chooser and a review opened before that stand through it
+  it("keeps the chooser and the review it opened through the Manager's set-up: one press, not two", async () => {
+    await mount(() => {
+      srv.more["GET /api/ade/controller/holders"] = () => [200, OFFER()];
+      srv.more["POST /api/ade/link/nonce"] = nonce;
+      srv.more["POST /api/ade/controller/holder"] = () => [200, HOLDER()];
+    });
+    expect(drawn()).toContain("The Manager is not set up yet.");
+    await chooser();
+    fireEvent.click(within(linked()).getAllByRole("button", { name: "Make it the Manager" })[0]);
+    await vi.waitFor(() => expect(linked().textContent).toContain("You are making the linked session Lane1"));
+    // the app made the Manager's row as the linked sessions were read: the next read of the view shows it set up
+    srv.controller = CONTROLLER();
+    await pass(3000);
+    expect(drawn()).not.toContain("The Manager is not set up yet.");
+    expect(within(region()).getByRole("button", { name: /Turn it on/ })).toBeTruthy();
+    // the same chooser, still open, and the review still there to sign: no second press of Make it the Manager
+    expect(within(linked()).getByRole("button", { name: "Hide the linked sessions" })).toBeTruthy();
+    expect(linked().textContent).toContain("You are making the linked session Lane1 the Manager");
+    fireEvent.click(within(linked()).getByRole("button", { name: "Sign" }));
+    await vi.waitFor(() => expect(sent("POST", "/api/ade/controller/holder")).toBeTruthy());
+    expect(credentials.get).toHaveBeenCalledTimes(1);
+  });
+
+  // later list 573: in the phone and desktop apps, and in a browser with no passkeys, the page cannot sign
+  it("says where the choice is signed where the page cannot sign, and offers no press that would fail", async () => {
+    sign.here = false;
+    await mount(() => {
+      srv.controller = CONTROLLER();
+      srv.more["GET /api/ade/controller/holders"] = () => [200, OFFER()];
+    });
+    await chooser();
+    // the linked sessions are still read and listed, each with what it is
+    expect(linked().textContent).toContain("Lane1");
+    expect(linked().textContent).toContain("silent: not offered");
+    expect(within(linked()).queryByRole("button", { name: "Make it the Manager" })).toBeNull();
+    expect(within(linked()).queryByRole("button", { name: "Sign" })).toBeNull();
+    expect(linked().textContent).toContain("The choice is signed with one of your passkeys, which this browser does "
+      + "not offer: make it from a browser that does, at localhost:3000.");
+    expect(credentials.get).not.toHaveBeenCalled();
+    expect(asked("POST", "/api/ade/link/nonce")).toBe(0);
+  });
+
+  it("says where a goal to a linked Manager is signed where the page cannot sign", async () => {
+    sign.here = false;
+    await mount(() => { srv.controller = CONTROLLER({ state: "on" }); srv.holder = HOLDER(); });
+    fireEvent.change(within(goals()).getByRole("textbox", { name: "A goal for the Manager" }),
+      { target: { value: "Make the README say hello." } });
+    expect(within(goals()).queryByRole("button", { name: /Review|Send/ })).toBeNull();
+    expect(goals().textContent).toContain("A goal to a linked Manager is signed with one of your passkeys, which "
+      + "this browser does not offer: send it from a browser that does, at localhost:3000.");
+    expect(asked("POST", "/api/ade/link/nonce")).toBe(0);
+  });
+
+  it("says nothing of where to sign where the page can", async () => {
+    await mount(() => {
+      srv.controller = CONTROLLER({ state: "on" });
+      srv.holder = HOLDER();
+      srv.more["GET /api/ade/controller/holders"] = () => [200, OFFER(HOLDER())];
+    });
+    await chooser();
+    expect(drawn()).not.toContain("signed with one of your passkeys, which");
+    expect(within(goals()).getByRole("button", { name: /Review/ })).toBeTruthy();
+  });
+});
+
+describe("the notice at the Manager's account", () => {
+  // The design's question 12, as ruled: where the Manager's account is changed to another of the person's accounts,
+  // the notice of a second account stands in sight (the design's section 4, line 6: risk point 2's cut), its text
+  // behind its i. Nothing stands there before a Manager has an account, nor where no other account can be chosen.
+  const two = [{ account: "default", state: "confirmed", name: "Mine" },
+    { account: "b".repeat(12), state: "confirmed", name: "Work" }];
+  const settings = async () => {
+    fireEvent.click(within(region()).getByRole("button", { name: /Settings/ }));
+    await pass();
+  };
+
+  it("keeps the relay's cut by the account's list where another account can be chosen, the text behind its i", async () => {
+    await mount(() => { srv.controller = CONTROLLER(); srv.accounts = two; });
+    await settings();
+    expect(within(region()).getByText(SEVERAL)).toBeTruthy();
+    expect(within(region()).queryByText(OWN)).toBeNull();                 // the relay's notice, not a first account's
+    expect(within(region()).queryByRole("dialog")).toBeNull();            // in sight; nothing opens by itself
+    fireEvent.click(within(region()).getByRole("button", { name: "The terms: The relay among your accounts" }));
+    expect(within(within(region()).getByRole("dialog")).getByText(/Several of your accounts in turn is not that\./))
+      .toBeTruthy();
+    // the list works with the text open: the change is made
+    fireEvent.change(within(region()).getByRole("combobox", { name: "Account" }), { target: { value: "b".repeat(12) } });
+    await pass();
+    expect(srv.calls.find((c) => c.method === "PUT" && c.path === "/api/ade/controller")?.body)
+      .toEqual({ account: "b".repeat(12) });
+  });
+
+  it("shows none before a Manager has an account, and none where no other account is there to change to", async () => {
+    await mount(() => { srv.accounts = two; });
+    await pass();
+    expect(within(region()).getByRole("combobox", { name: "Account" })).toBeTruthy();
+    expect(within(region()).queryByText(SEVERAL)).toBeNull();             // a first choice is no change
+    cleanup();
+    serve();
+    await mount(() => { srv.controller = CONTROLLER(); srv.accounts = two.slice(0, 1); });
+    await settings();
+    expect(within(region()).getByRole("combobox", { name: "Account" })).toBeTruthy();
+    expect(within(region()).queryByText(SEVERAL)).toBeNull();
   });
 });

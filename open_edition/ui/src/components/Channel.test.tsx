@@ -404,7 +404,10 @@ describe("a command the owner signs", () => {
     serve(routes());
     const { SignBox } = await fresh(false);
     render(<SignBox purpose="instruction" to="L1" placeholder="What mac should do" submit="Review" onDone={async () => {}} />);
-    expect(screen.getByText(/Commands are signed with one of your passkeys, which work only in a browser at/)).toBeTruthy();
+    // in a browser, whose own server address is empty: the page's address, and the sentence for a browser that offers
+    // no passkey (4.345; the app's sentence and the address are held whole in signElsewhere.test.ts)
+    expect(screen.getByText("Commands are signed with one of your passkeys, which this browser does not offer: send "
+      + "them from a browser that does, at localhost:3000.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Review/ })).toBeNull();
   });
 
@@ -1255,6 +1258,28 @@ describe("a command the owner signs", () => {
     expect(steps.map((s) => s.getAttribute("title"))).toEqual([STEP_SAID, STEP_SAID]);
   });
 
+  it("offers the press that makes a goal on the person's own whole notes, never on a round's item or a part", async () => {
+    const ev = (seq: number, over: Partial<LinkEvent>): LinkEvent =>
+      ({ seq, time: "2026-10-03T00:00:00Z", kind: "note", from: "mac", to: "owner", ref: null, text: "", ...over });
+    const events = [
+      ev(7, { mirror: "owner", text: "Ship the notes." }),
+      ev(8, { mirror: "session", text: "Shipping." }),
+      ev(10, { mirror: "live", text: JSON.stringify({ items: [["owner", "and tag it"], ["session", "Tagged."]] }) }),
+      ev(12, { mirror: "owner", text: "(1 of 2) first half, " }), ev(13, { mirror: "owner", text: "(2 of 2) second half." }),
+    ].reverse();
+    serve(routes({ "GET /api/ade/link/timeline/L1?limit=100": () => [200, { events }] }));
+    const { Conversation } = await fresh();
+    const { useManager } = await import("../managerView");
+    useManager.setState({ view: { controller: { state: "on", account: "default" }, requests: [], requirements: [],
+      other_sessions: [], questions: [], decisions: [], holder: null } as never });
+    render(<Conversation l={link()} onBack={() => {}} onClose={() => {}} />);
+    await screen.findByText("Tagged.");
+    // seq 7's note alone: a round's item and a message joined from numbered parts are not one note's whole words
+    expect(screen.getAllByRole("button", { name: "Make it a goal" })).toHaveLength(1);
+    const row = screen.getByText("Ship the notes.").parentElement!;
+    expect(within(row).getByRole("button", { name: "Make it a goal" })).toBeTruthy();
+  });
+
   it("says nothing of a step where the conversation holds none", async () => {
     const ev = (seq: number, over: Partial<LinkEvent>): LinkEvent =>
       ({ seq, time: "2026-10-03T00:00:00Z", kind: "note", from: "mac", to: "owner", ref: null, text: "", ...over });
@@ -1283,6 +1308,24 @@ describe("a command the owner signs", () => {
     expect(screen.getByLabelText("The calls it made").compareDocumentPosition(said[0]) & Node.DOCUMENT_POSITION_FOLLOWING)
       .toBeTruthy();
     expect(said[0].compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("offers no press that makes a goal in a session's view, whose rows are not all a linked session's notes", async () => {
+    const note = (seq: number, over: Partial<LinkEvent>): LinkEvent =>
+      ({ seq, time: "2026-10-03T00:00:00Z", kind: "note", from: "mac", to: "owner", ref: null, text: "", session: "s1",
+        ...over } as LinkEvent);
+    const events = [note(7, { mirror: "owner", text: "Ship the notes." }), note(8, { mirror: "session", text: "Found it." })]
+      .reverse();
+    serve(routes({ "GET /api/ade/link/timeline/L1?limit=100&session=s1": () => [200, { events }],
+      "GET /api/ade/link/moves?session=s1": () => [200, { moves: [] }] }));
+    const { SessionConversation } = await fresh();
+    const { useManager } = await import("../managerView");
+    useManager.setState({ view: { controller: { state: "on", account: "default" }, requests: [], requirements: [],
+      other_sessions: [], questions: [], decisions: [], holder: null } as never });
+    render(<SessionConversation s={machineSession({ talk_at: undefined })} onBack={() => {}} onClose={() => {}} />);
+    await screen.findByText("Found it.");
+    expect(screen.getByText("Ship the notes.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Make it a goal" })).toBeNull();
   });
 
   it("follows its newest line while the reader is at its bottom, stays where they scrolled up, and offers the newest", async () => {

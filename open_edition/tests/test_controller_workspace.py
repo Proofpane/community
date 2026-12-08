@@ -487,12 +487,74 @@ def test_a_fresh_chat_waits_for_a_packet_built_on_all_the_controller_did(ws, mon
     assert made == [3]
 
 
-class _Chat:
-    """A chat as keep_chat sees one: its state, its settings, and its claude running (`client`) until it is stopped."""
 
-    def __init__(self, sid, state="idle", chosen=None):
+# ---------------------------------------------------------------- section 4.348 IDLE-CHAT
+# A chat that is running, or waiting for the owner's answer to a permission ask, kept the machine up with no limit:
+# `busy()` ended at the chat's state alone, and `needs_you` is set at an `await` that nothing times out (chat.py), so
+# one ask nobody answered would hold a machine up for as long as it stood. It is now bounded by the agent run's limit
+# (agents.py), counted from the start of the chat's turn.
+
+def test_a_chat_waiting_for_an_answer_keeps_the_machine_up_only_to_the_agent_s_time_limit(ws, monkeypatch):
+    b64, digest = packet()
+    m = on(ws, packet_b64=b64, packet_digest=digest)
+    sid = _primed(ws, m, state="needs_you")
+    limit = ctl.CHAT_LIVE_LIMIT
+    ws.chats[sid].live_since = time.time() - (limit - 60)        # within the limit: the turn is still the machine's work
+    assert ws.controller.busy() is True
+    ws.chats[sid].live_since = time.time() - (limit + 1)         # past it: the ask is nobody's work until it is answered
+    assert ws.controller.busy() is False
+
+
+def test_a_chat_that_is_running_keeps_the_machine_up_only_to_the_same_limit(ws, monkeypatch):
+    b64, digest = packet()
+    m = on(ws, packet_b64=b64, packet_digest=digest)
+    sid = _primed(ws, m, state="running")
+    limit = ctl.CHAT_LIVE_LIMIT
+    ws.chats[sid].live_since = time.time() - (limit - 60)
+    assert ws.controller.busy() is True
+    ws.chats[sid].live_since = time.time() - (limit + 1)
+    assert ws.controller.busy() is False
+
+
+def test_the_chat_s_limit_is_the_one_an_agent_s_run_has(ws, monkeypatch):
+    # the brief says "at most the time limit an agent's run has (agents.py)", and the controller keeps its own
+    # constant rather than importing agents, which this repository's modules do only inside functions. A case, not
+    # an import, is what stops the two drifting apart: raise one and this fails until the other is raised.
+    from proofpane_workspace import agents as agentry
+    assert ctl.CHAT_LIVE_LIMIT == agentry.LIMITS["max_run_seconds"][0]
+
+
+def test_a_chat_whose_turn_start_is_not_known_does_not_keep_the_machine_up(ws, monkeypatch):
+    # chat.py sets live_since at every move into a live state, so None here is not a state the product reaches; a
+    # chat of unknown age counts for nothing rather than for ever, which is the whole of this section
+    b64, digest = packet()
+    m = on(ws, packet_b64=b64, packet_digest=digest)
+    sid = _primed(ws, m, state="needs_you")
+    ws.chats[sid].live_since = None
+    assert ws.controller.busy() is False
+
+
+def test_an_ask_answered_and_another_asked_does_not_begin_the_limit_again(ws, monkeypatch):
+    # the defect this bounds: needs_you -> running -> needs_you is one turn, and if each move restarted the clock a
+    # chat that asks every few minutes would keep the machine up for ever again
+    b64, digest = packet()
+    m = on(ws, packet_b64=b64, packet_digest=digest)
+    sid = _primed(ws, m, state="running")
+    began = time.time() - (ctl.CHAT_LIVE_LIMIT + 1)
+    ws.chats[sid].live_since = began
+    ws.chats[sid].state = "needs_you"
+    assert ws.controller.busy() is False and ws.chats[sid].live_since == began
+
+
+class _Chat:
+    """A chat as keep_chat sees one: its state, its settings, and its claude running (`client`) until it is stopped.
+
+    `live_since` is when its turn began, as chat.py keeps it: None while the chat is not running or waiting."""
+
+    def __init__(self, sid, state="idle", chosen=None, live_since=None):
         self.session_id, self.state, self.client, self.restart = sid, state, object(), False
         self.chosen = dict(chosen or {"model": "opus", "effort": "xhigh"})
+        self.live_since = live_since if live_since is not None or state not in ("running", "needs_you") else time.time()
 
     async def stop(self):
         self.client, self.state = None, "stopped"
@@ -1736,7 +1798,7 @@ def test_the_app_s_mirror_of_the_controller_is_no_page_s_activity_nor_the_middle
 
 # ---- the chat's options (Workspace.chat) -----------------------------------------------------------------------------
 
-def test_a_controller_chat_is_given_its_six_tools_and_no_built_in_one(ws):
+def test_a_controller_chat_is_given_its_tools_and_no_built_in_one(ws):
     class Chat:
         session_id, env = "0123456789ab", {"PP_SESSION_ID": "0123456789ab"}
     c = Chat()
@@ -1746,7 +1808,8 @@ def test_a_controller_chat_is_given_its_six_tools_and_no_built_in_one(ws):
     assert c.base_tools == [] and c.setting_sources == [] and c.send_most == ctl.MESSAGE_MAX
     # marked for the gate, through the wrapper that passes only the names it keeps
     from proofpane_workspace import chat as chats
-    assert c.env == {"PP_SESSION_ID": "0123456789ab", "PP_CONTROLLER_CHAT": "1"}
+    assert c.env == {"PP_SESSION_ID": "0123456789ab", "PP_CONTROLLER_CHAT": "1",
+                     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}       # auto memory off: the managers' part of H1
     assert "PP_CONTROLLER_CHAT" in chats.WRAPPER_NAMES and Chat.env == {"PP_SESSION_ID": "0123456789ab"}
     assert c.mcp_plan() == {"off": [], "strict": True, "servers": []}
     own = c.own_tools({})

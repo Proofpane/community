@@ -18,6 +18,11 @@ question to the owner or to all, each request to be linked and each session a ti
 in each answer, and with the sessions linked through a connected app, where there are any, which the same panel
 lists), different each time the list changes, null when the list could not be read (or is not there to read,
 as a stopped workspace's sessions). The page reads a list again only when its stamp is not the one it last read.
+`manager` is the stamp of the Manager's view (GET /api/ade/controller, ade/controller.view) as the page draws it
+(`_drawn`: without the settings no part of the page draws, UNDRAWN, and without the time a holder was last heard from
+unless it has gone silent): its stamp where those routes answer the account, null where they refuse it (no workspace
+and no linked session). The view is read from the app's store alone, so stamping it starts no machine and sets no
+Manager up.
 
 A stamp says whether a list changed and nothing of what it holds, and nothing else in the answer is a word any session,
 machine or app sent, sealed or in the clear: a sealed text stays where its own route serves it, to a page that can open
@@ -44,12 +49,12 @@ from fastapi.responses import JSONResponse
 
 from .. import oauth, store
 from ..deps import current_user
-from . import (approvals, connector_link, link_asks, link_routes, proposals, task_grants, workspace_client,
-               workspace_routes, workspaces)
+from . import (approvals, connector_link, controller, link_asks, link_routes, manager_link, proposals, task_grants,
+               workspace_client, workspace_routes, workspaces)
 
 router = APIRouter(prefix="/api/ade/summary")
 NO_STORE = {"Cache-Control": "no-store"}
-STAMPED = ("sessions", "repos", "approvals", "proposals", "asks", "links", "history")
+STAMPED = ("sessions", "repos", "approvals", "proposals", "asks", "links", "history", "manager")
 # a list of the workspace's that could not be read this time: its stamp is null, and the page keeps what it has
 _UNREADABLE = (HTTPException, workspaces.WorkspaceAccess, workspace_client.WorkspaceCallError)
 WORKSPACE_LISTS = ("sessions", "repos", "asks")
@@ -143,6 +148,48 @@ def _agents_waiting(user_id):
                           (user_id,)).fetchone()[0]
 
 
+# What of the Manager's settings no part of the page draws, and so what the stamp of its view leaves out. Four move
+# by themselves, at a sync or a packet (read_at, read_behind_at, packet_at, packet_digest), and so does the account's
+# room as a sync wrote it: with them in the stamp, an idle page would read the view again at each. The other two
+# move with something the page does draw or do (state_at with the state, which is in the stamp; end_all at the
+# person's own End all, after which the page reads the view at once), and are left out as undrawn all the same.
+# The page takes the settings through one type and one parser (ui/src/controller.ts: ControllerSettings,
+# settingsOf), which hold none of these, so no file of the page can read one; a part of the page that comes to draw
+# one puts it there, and tests/test_ade_summary.py then says to take it out of here. Every setting the view serves
+# is either in that type or here: the same case holds that, so that a setting added to the view is not left in the
+# stamp undrawn, as room was.
+UNDRAWN = ("state_at", "read_at", "read_behind_at", "packet_at", "packet_digest", "end_all", "room")
+
+
+def _drawn(view):
+    """The Manager's view as its stamp takes it: without UNDRAWN of its settings, and without the time its holder was
+    last heard from, which the page says only of a holder gone silent (when that time no longer moves)."""
+    out = dict(view)
+    if view.get("controller") is not None:
+        out["controller"] = {k: v for k, v in view["controller"].items() if k not in UNDRAWN}
+    holder = view.get("holder")
+    if holder is not None and not holder.get("silent"):
+        out["holder"] = {k: v for k, v in holder.items() if k != "last_heard_at"}
+    return out
+
+
+def _manager_stamp(user):
+    """The stamp of the Manager's view as the page draws it (_drawn), for an account the Manager's routes answer
+    (controller_routes.manager_user): one the provider gives a workspace, or, where the deployment runs none, one with
+    a live link or that has had a linked session as its holder. None for any other, which those routes refuse. The
+    view is read from the store alone and makes no row: an account that never set a Manager up has none after it."""
+    try:
+        workspaces.for_user(user)
+    except workspaces.WorkspaceAccess as e:
+        if e.status != 404 or not manager_link.answers(user):
+            return None
+    drawn = _drawn(controller.view(user))
+    # the owner's talk is not in the view, and the conversation reads it at each new view: a message sent or removed
+    # on another device moves the stamp too, so that this page reads again (an account with no talk keeps its stamp)
+    mark = controller.talk_mark(user)
+    return stamp(dict(drawn, talk=mark) if mark else drawn)
+
+
 def summary(user):
     """The account's summary, as GET /api/ade/summary answers it."""
     out = {"workspace": None, "approvals": 0, "proposals": None, "asks": None, "links": {"live": 0, "alerts": 0},
@@ -185,6 +232,7 @@ def summary(user):
     stamps["history"] = stamp(_served(link_routes.history(user)))
     if ws and ws.get("enabled") and ws.get("allowed") is not False:
         out["agents"] = _agents_waiting(user["id"])
+    stamps["manager"] = _manager_stamp(user)
     for key, future in reading.items():
         digest = _waited(user, key, future, deadline)
         if digest is None:

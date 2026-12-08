@@ -4,6 +4,7 @@ import { MODEL_PROVIDERS, type AgentKind, type Session, type SessionState, type 
 import { addDelta, settle, type ChatDelta, type Live } from "./live";
 import { FLOOR, offered, type Capabilities } from "./chatSettings";
 import { endEveryWindow, settleWindows } from "./signWindow";
+import { forgetManager, managerAbsent, noManager, readManager, useManager } from "./managerView";
 
 const AGENTS: Record<string, AgentKind> = { claude: "claude", codex: "codex", gemini: "gemini", opencode: "opencode", grok: "grok", qwen: "qwen",
   kimi: "kimicode", mcode: "mcode", shell: "shell", chat: "chat", custom: "custom" };
@@ -26,6 +27,9 @@ export const isSignIn = (r: SessionRecord) => SIGN_IN_PROGRAMS.has(r.program) &&
 // never puts the old account back
 let accountsAsked = 0;
 let accountsShown = 0;
+// and each account's sign-in, which a look with the programs' status alone carries, in the order those looks were
+// asked for: one that lands after a newer look without them still holds the newest sign-ins there are
+let signInsShown = 0;
 
 const iso = (unix?: number | null) => (unix ? new Date(unix * 1000).toISOString() : undefined);
 
@@ -411,6 +415,18 @@ export const useStore = create<Store>((set, get) => ({
       if (due("approvals") || due("proposals") || due("asks")) reads.push(get().refreshApprovals());
       if (due("links")) reads.push(get().refreshLinks());
       if (due("history")) reads.push(get().refreshHistory());
+      // the Manager's view (managerView.ts), as a list: read again when its stamp moved; where the stamp is null its
+      // routes answer this account nothing, and none is read; from a server whose summary does not stamp it (one
+      // from before this), it is read with each summary, until that server says it has no Manager at all. A
+      // stamp is noted as read only for an answer that was kept. A read made outside the summary (at an act, at a
+      // step's bound) that failed leaves the stamp as it was noted, and the home saying that what it shows is from
+      // before: while the last read of the view failed it is asked again with each summary, whatever the stamp
+      const manager = s.stamps.manager;
+      const failed = typeof manager === "string" && useManager.getState().error !== null;
+      if (manager === null) noManager();
+      else if ((manager === undefined && !managerAbsent()) || due("manager") || failed) {
+        reads.push(readManager().then((ok) => { if (ok === true && same()) noteRead(set, get, s.stamps, ["manager"]); }));
+      }
       await Promise.all(reads);
     })().finally(() => { if (summaryRead === reading) summaryRead = null; });
     summaryRead = reading;
@@ -533,8 +549,29 @@ export const useStore = create<Store>((set, get) => ({
       const asked = ++accountsAsked;
       try {
         const view = await Api.accounts(status);
-        if (!same() || asked < accountsShown) return;
+        if (!same()) return;
+        if (asked < accountsShown) {
+          // an older look: its view is dropped. But where it asked the programs and no such look asked after it has
+          // landed, what it read of each account's sign-in is the newest there is (the look that overtook it was
+          // one without them: the shell's, for the usage windows): the rows take that, and keep the rest of the
+          // newer view. Else a row whose sign-in was not read yet would say "Checking" until something asked again,
+          // and one read before would keep what an older look said of it
+          const now = get().accounts;
+          if (status && now && asked > signInsShown) {
+            signInsShown = asked;
+            const next = { ...now };
+            for (const kind of ["claude", "codex"] as const) {
+              next[kind] = { ...now[kind], accounts: now[kind].accounts.map((row) => {
+                const read = view[kind].accounts.find((r) => r.id === row.id);
+                return read ? { ...row, status: read.status } : row;
+              }) };
+            }
+            set({ accounts: next });
+          }
+          return;
+        }
         accountsShown = asked;
+        if (status) signInsShown = asked;
         // a look without the programs' status keeps what the last full look said of each
         const was = get().accounts;
         if (!status && was) {
@@ -861,3 +898,10 @@ async function firstRead(get: Getter) {
   await get().readSummary();
   if (get().summaryOff) await get().refresh();
 }
+
+// What the page read of the Manager (managerView.ts) is the signed-in account's: forgotten whenever that account
+// changes, a sign-out and another account's sign-in alike, so that nothing of one account's Manager is drawn for the
+// next. Here, on the account itself, and not in each place that changes it.
+useStore.subscribe((s, was) => {
+  if ((s.user?.id ?? null) !== (was.user?.id ?? null)) forgetManager();
+});

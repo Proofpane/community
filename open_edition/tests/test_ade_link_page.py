@@ -144,6 +144,9 @@ def test_the_commands_the_page_shows_name_the_address_the_ade_gives():
     # own settings run it
     channel = read("ui", "src", "components", "Channel.tsx")
     assert "location.origin" not in channel
+    # nor through the one function that reads it for the words on signing (api.ts's signingHost): no line that
+    # builds a command names it
+    assert [l for l in channel.splitlines() if "signingHost" in l and ("CLIENT" in l or "--url" in l)] == []
     assert "`${CLIENT} setup --url ${out.url} --ticket ${out.ticket}" in channel
     # CLIENT is shellForms.ts's, which Channel, Account and History take it from
     forms = read("ui", "src", "shellForms.ts")

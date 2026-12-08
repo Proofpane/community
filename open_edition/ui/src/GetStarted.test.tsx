@@ -34,6 +34,23 @@ describe("linking a Mac, from the first steps", () => {
   });
 });
 
+describe("the first steps, where they are taller than their room", () => {
+  // The later list's 571: a box of the room's height that centred its steps and scrolled by itself cut their head off
+  // wherever they were taller than it, the heading "Get started" with them, as on a phone under the Manager's panel.
+  // They grow with their steps and the view around them scrolls: no height of their own, and no scroll of their own.
+  const FIXED = /^(?:[^\s:]+:)*!?(?:(?:max-)?h-(?:\d+(?:\.\d+)?|px|full|screen|\[[^\]]+\])|size-\S+|overflow(?:-[xy])?-\S+)$/;
+  it.each([
+    ["the steps to a first session", base],
+    ["Pick a session, or start one", { ...base, hasRepos: true, hasSessions: true, claude: true }],
+  ])("%s", (_name, props) => {
+    const { container } = render(<Empty {...props} />);
+    const root = container.firstElementChild as HTMLElement;
+    expect([...root.classList].filter((c) => FIXED.test(c))).toEqual([]);
+    expect(root.classList.contains("min-h-full")).toBe(true);
+    expect([root.style.height, root.style.maxHeight, root.style.overflow].filter(Boolean)).toEqual([]);
+  });
+});
+
 describe("a workspace that does not run, in words", () => {
   it("is called stopped, keeping its work, only once it was ever started; one never started is to be started", () => {
     const never = workspaceWords({ enabled: true, provider: "fly", running: false, made: false });

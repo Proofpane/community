@@ -68,6 +68,20 @@ NO_MCP = {"off": [], "strict": None, "servers": []}
 # its text, and the owner answers with a message
 NOT_IN_A_CHAT = ("AskUserQuestion",)
 DECISIONS = ("allow", "allow_session", "deny")
+# What an ask is answered when the process that was waiting on it ended before anyone answered: the machine
+# stopped for idleness, or claude ended and `_lost` voided its asks. The chat writes it itself, as `interrupt`
+# writes its own; a page cannot send it, because `answer` takes DECISIONS alone. Until 4.349 nothing was written
+# at all, and a page folds its cards from the log: an `ask` with no `answered` after it is drawn as waiting,
+# with its buttons, while `Chat.answer` refuses it ("That question is no longer waiting for an answer.").
+#
+# THE WORD IS "stop" AND NOT A NEW ONE, and that is the whole of why: a page built before this existed labels a
+# decision it does not know "Allowed once" (ChatPane.tsx at 88b01645, the build a phone is running). A new word
+# would have told someone that a tool they never allowed, and that never ran, had been allowed once - a worse
+# sentence than the open card it replaced. "stop" is what such a page labels "Denied", which is true of this: the
+# permission was never granted. The event also carries `ended: True`, which a page built since reads to say what
+# actually happened; an older one ignores a field it does not know.
+ENDED = "stop"
+ENDED_FIELD = "ended"
 # a hosted workspace's chat whose start the approval hook could not be added to: not started, since a
 # start without it would let its gated commands through on the chat's own answer
 HELD_REFUSED = ("The chat could not be given the approval hook, which holds the Bash commands on its list (a git "
@@ -126,11 +140,12 @@ class ChatStopped(ChatError):
 # besides a session's own (workspace.PASS_ENV): the terminal's type, the session's two, the two the SDK sets, the
 # folder of the account the chat runs on (accounts.py), when it is not the default, and an agent run's (agents.py):
 # that it is one, for the gate, its agent, its mark (processes.py), background tasks off, so a result is a turn's
-# real end, and its agent's compaction point when it has one
+# real end, and its agent's compaction point when it has one; and the managers' chats' mark and their auto memory
+# off (controller.MANAGERS_ENV), which only those chats' environments hold
 WRAPPER_NAMES = ("TERM", "COLORTERM", "PP_SESSION_ID", "PP_SESSION_DIR", "CLAUDE_CODE_ENTRYPOINT",
                  "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CONFIG_DIR", "PP_AGENT_RUN", "PP_AGENT_ID", "PP_AGENT_RUN_ID",
                  "PP_AGENT_DIR", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-                 "PP_REPLAY", "PP_CONTROLLER_CHAT")
+                 "PP_REPLAY", "PP_CONTROLLER_CHAT", "CLAUDE_CODE_DISABLE_AUTO_MEMORY")
 
 
 def write_wrapper(path, names, claude=None):
@@ -246,8 +261,11 @@ def read_events(path, after=0, limit=MAX_READ, budget=MAX_READ_BYTES):
 
 
 def _last(path):
-    """(the last seq, the SDK's session id) in a chat's log."""
-    seq, sdk = 0, None
+    """(the last seq, the SDK's session id, the ids of the asks nothing answered) in a chat's log.
+
+    The third is read in the same pass as the other two, because the only caller reads this log once, when the
+    chat is made; what it does with it is beside `ENDED`."""
+    seq, sdk, state = 0, None, {}       # state: an ask's id -> whether it is open, in the order first seen
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
@@ -259,9 +277,16 @@ def _last(path):
                     seq = max(seq, ev["seq"])
                     if ev.get("kind") == "session" and isinstance(ev.get("sdk_session"), str):
                         sdk = ev["sdk_session"]
+                    elif ev.get("kind") == "ask" and isinstance(ev.get("id"), str):
+                        state[ev["id"]] = True
+                    elif ev.get("kind") == "answered" and isinstance(ev.get("id"), str):
+                        state[ev["id"]] = False
     except FileNotFoundError:
         pass
-    return seq, sdk
+    # In order and per id, not a set of answered ids over the whole file: an id asked AGAIN after it was answered
+    # is open, and a set said it was not - which, once this function's own writes are in the log, would have left
+    # every later ask under a used id open for ever, the defect this exists to close.
+    return seq, sdk, [i for i, open_now in state.items() if open_now]
 
 
 class Chat:
@@ -290,6 +315,10 @@ class Chat:
         # rules, its messages kept while a turn works, and what moves the run's state as the chat's moves
         run = run or {}
         self.settings_extra = run.get("settings_extra") or {}
+        # keys given only to a build known to take them, {key: (floor, value)}, and those this start's version read
+        # gave (workspace._chat_start, as the skills hook): the managers' chats' (controller.MANAGERS_GATED)
+        self.settings_gated = {}
+        self.gated = {}
         self.mcp_servers = run.get("mcp_servers") or {}
         # a run's own servers (their secret headers and variables in them) go to claude as this file's, never on its
         # command line, where every process on the machine can read them; the SDK's own server stays inline
@@ -338,8 +367,14 @@ class Chat:
         self.cwd, self.env, self.wrapper, self.settings = cwd, env, wrapper, settings
         self.listeners = listeners if listeners is not None else set()
         self.on_activity = on_activity or (lambda: None)
-        self.seq, self.sdk_session = _last(self.path)
+        self.seq, self.sdk_session, self._open_asks = _last(self.path)
         self.state = "stopped"
+        # When this chat's turn began, by the wall clock the controller reads (controller._now), or None while it is
+        # not running and not waiting for an answer. The controller keeps the machine up for a live chat only until
+        # this plus the limit an agent's run has (controller.CHAT_LIVE_LIMIT, section 4.348): before it, one
+        # permission ask nobody answered would hold the machine up for as long as the ask stood. What held the two
+        # machines read on 2026-12-02 was not read on them (4.349): this says what the code permitted.
+        self.live_since = None
         self.client = None
         self.connecting = None      # the client being connected: a stop meanwhile leaves it to the connect to end it
         self.reader = None
@@ -365,10 +400,44 @@ class Chat:
         self.flush_at = None
         for ev in read_events(self.path, 0, sys.maxsize, sys.maxsize)[0]:
             self._note(ev)
+        # Last, because every attribute `_emit` touches is set by now, and because `self._open_asks` is read
+        # here. Being after the replay is NOT what keeps these from moving `last_at` - it is what would have let
+        # them, since nothing replays after them; `activity=False` and `_note`'s own guard are what keep it, in
+        # this process and at the next start. That inverted sentence stood here until 2026-12-02, and a reader
+        # who believed it would read the switch below as redundant. Every ask this log left open ended with the
+        # process that
+        # was waiting on it: a chat is made here only when there is none for this session (workspace.chat holds
+        # one per session, in the loop that serves the page), so nothing is waiting on any of them now. A write
+        # that fails must not stop the chat being READ: before this the constructor only read, and a log on a
+        # full or read-only disk could still be opened.
+        #
+        # `activity=False` is what keeps this write from touching the session's activity and from moving
+        # `last_at`; `_emit`'s docstring says what that is for. It was MISSING here until 2026-12-02: the switch
+        # was added for exactly this and then passed in `_lost` alone, while this comment asserted the property
+        # and gave the placement as its reason. Of the twenty `_emit` calls in this file, these two - here and
+        # in `_lost` - are the chat's own bookkeeping and the only two that carry the switch; the other eighteen
+        # are the session's work or the person's. Two cases hold it
+        # (`test_closing_an_open_ask_at_a_start_is_not_the_session_s_activity`, which also builds the chat a
+        # second time, because the first fix held only for one process).
+        for ask_id in self._open_asks:
+            try:
+                self._emit("answered", activity=False, id=ask_id, decision=ENDED, **{ENDED_FIELD: True})
+            except OSError:
+                break
+        self._open_asks = []
 
     # the log
 
     def _note(self, ev):
+        # An event the chat wrote to close an ask of its own is not the session doing something. `_emit` keeps it
+        # from moving `last_at` when it is written; this keeps the REPLAY at the next start from moving it
+        # either. Measured on 2026-12-02 without it: one construction left `last_at` at the log's own last event
+        # and the NEXT construction set it to the time the closing had been written, so the suppression bought
+        # one process lifetime and the session read as fresh from then on. The line keeps its own real time,
+        # which is when it was written and not when the ask ended - that moment is not known - and `ENDED_FIELD`
+        # is what says it is the chat's own answer rather than a person's.
+        if ev.get(ENDED_FIELD):
+            return
         if ev.get("kind") == "result" and ev.get("basis") == "turn":
             if isinstance(ev.get("cost"), (int, float)):
                 self.cost += ev["cost"]
@@ -386,7 +455,10 @@ class Chat:
             self.last_error = _line(ev["text"])
         self.last_at = ev.get("time")
 
-    def _emit(self, kind, **fields):
+    def _emit(self, kind, activity=True, **fields):
+        """`activity=False` for a write that is the chat's own bookkeeping rather than the session's work: it
+        neither touches the session's activity, which holds the machine up (4.348 bounded exactly that), nor
+        moves `last_at`, which would make a session whose last real event was days ago read as fresh."""
         self._flush()                       # what was streamed reaches a page before what is logged after it
         self.seq += 1
         ev = {"seq": self.seq, "time": int(time.time()), "kind": kind, **fields}
@@ -394,8 +466,9 @@ class Chat:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
         if kind == "text" and isinstance(fields.get("text"), str):
             self.last_words = fields["text"]
-        self._note(ev)
-        self.on_activity()
+        if activity:
+            self._note(ev)
+            self.on_activity()
         for q in list(self.listeners):
             if q.qsize() >= MAX_QUEUED:
                 self.listeners.discard(q)
@@ -442,8 +515,18 @@ class Chat:
             if q.qsize() < MAX_QUEUED:      # a page that has fallen behind misses it and waits for the log
                 q.put_nowait((self.session_id, d, "delta"))
 
+    LIVE_STATES = ("running", "needs_you")
+
     def _state(self, state):
         if state != self.state:
+            # The turn's start: set when the chat becomes live from a state that was not, kept across every move
+            # within the turn, and cleared when the turn ends. needs_you -> running -> needs_you is ONE turn: an
+            # answered ask and another asked must not begin the clock again, or the bound is no bound.
+            if state in self.LIVE_STATES:
+                if self.state not in self.LIVE_STATES or self.live_since is None:
+                    self.live_since = time.time()
+            else:
+                self.live_since = None
             self.state = state
             self._emit("status", state=state)
             self.on_state(state)
@@ -508,6 +591,8 @@ class Chat:
                 options.plugins = [{"type": "local", "path": p} for p in self.plugins]
                 # the skills hook, from the same read: its hooks added after the ones the settings value holds
                 options.settings = mcps.with_hooks(options.settings, self.skills)
+                # the keys this start's version takes, from the same read
+                options.settings = mcps.with_keys(options.settings, self.gated)
                 if self.held:
                     # the approval hook: added as the skills hook is, but a start it cannot be added to
                     # is refused, where the skills hook's start goes on without it
@@ -757,6 +842,13 @@ class Chat:
     async def _lost(self, e, ended=False):
         """claude ended or failed: its asks are void, and the next message starts it again with the conversation.
         `ended`: its own stream ended (claude closed its channel, or failed), not the chat stopping it."""
+        # Void in the log as well as in this process. Until 4.349 the two lines below cleared the futures and
+        # said nothing, so a page went on drawing those asks as waiting - with their buttons - until something
+        # else ended the chat, while `answer` refused every press. `interrupt` already writes its own.
+        #
+        # The ids are taken first and written LAST: the writing is file I/O, and when it failed before the
+        # cleanup it left the futures uncancelled, the client undisconnected and the state on `needs_you`.
+        ending = [ask_id for ask_id, (fut, _) in self.pending.items() if not fut.done()]
         for fut, _ in self.pending.values():
             if not fut.done():
                 fut.cancel()
@@ -765,6 +857,12 @@ class Chat:
         client, self.client = self.client, None
         if e is not None:
             self._emit("error", text=self._why(e))
+        # after the error that caused it, so that a later reading of the log has the cause before the effect
+        for ask_id in ending:
+            try:
+                self._emit("answered", activity=False, id=ask_id, decision=ENDED, **{ENDED_FIELD: True})
+            except OSError:
+                break
         if client is not None and client is not self.connecting:     # one being connected: its connect ends it
             try:
                 await client.disconnect()

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { api, linkWaiting, type LinkReported, type LinkSessions, type LinkView } from "../api";
+import { ControllerApi } from "../controller";
 import { fieldBlank, fieldItems, fieldText } from "../checkpointFields";
 import { reportedSlot, useE2EStore } from "../e2e";
 import { useStore } from "../store";
@@ -274,8 +275,6 @@ export function mapEdges(s: LinkSessions | null | undefined): Edge[] {
   return out;
 }
 
-type ControllerRead = { controller?: { account?: string | null; state?: string } | null };
-
 function MapView() {
   const links = useStore((s) => s.links);
   // who holds the Manager's role, as the controller's view says: undefined while it is read, null for no one
@@ -283,7 +282,8 @@ function MapView() {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
-    api<ControllerRead>("/api/ade/controller")
+    // through the page's one parser of the Manager's view (controller.ts), as every reader of it
+    ControllerApi.view()
       .then((v) => {
         if (!live) return;
         const c = v.controller;

@@ -116,14 +116,21 @@ async def exit_when_idle(server, workspace, idle, check=None, after_runs=0):
     """Ask the server to stop once the workspace has had no activity for `idle` seconds; and, with `after_runs`, once
     `after_runs` seconds have passed since its last run ended with no page's activity since this agent started, no run
     live and none waiting: a machine started for an agent's run alone (by a schedule or a hook) costs its run and two
-    minutes, not the idle half hour."""
+    minutes, not the idle half hour.
+
+    What counts as activity here is bounded on every side: an agent's run by its own `max_run_seconds`
+    (agents.live_runs), the controller's chat by CHAT_LIVE_LIMIT from its turn's start, a task's round by its
+    commands' own seconds, an attempt by ATTEMPT_SECONDS, and a session waiting for its window by that window's
+    reset plus CONTINUE_GRACE. `idle-chat-record-2026-12-02.md` lists each with what bounds it and what it costs."""
     check = check or min(30.0, max(0.05, min(idle, after_runs or idle) / 4))
     while not server.should_exit:
         await asyncio.sleep(check)
         agents = workspace.agents
         # the owner's controller at work (controller.py): on, with a session it started open, one waiting for its
-        # account's reset among them, or its chat working; a machine stopped meanwhile would continue no session at
-        # its reset, since nothing starts it again then
+        # account's reset among them, or its chat running or waiting for an answer within CHAT_LIVE_LIMIT of that
+        # turn's start (section 4.348: past it the chat keeps nothing up, as an agent's run keeps nothing up past
+        # its own time limit); a machine stopped meanwhile would continue no session at its reset, since nothing
+        # starts it again then
         controller = getattr(workspace, "controller", None)
         busy = controller is not None and controller.busy()
         if after_runs and agents.ended_at is not None and not workspace.page_seen and not agents.live_runs() \

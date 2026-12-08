@@ -1175,11 +1175,17 @@ def make_app(workspace, secret):
         body = await _body(request, limit=control.MANAGERS_MAX)
         return JSONResponse(await workspace.controller.take_managers(body))
 
+    async def controller_talk(request):
+        # the owner's talk to the Manager, sent beside the mirror, read to TALK_BODY_MAX (design-harness.md, 3.2)
+        body = await _body(request, limit=control.TALK_BODY_MAX)
+        return JSONResponse(await asyncio.to_thread(workspace.controller.take_talk, body))
+
     app = Starlette(lifespan=lifespan, routes=[
         Route("/health", health),
         Route("/controller/record", controller_record),
         Route("/controller", controller_mirror, methods=["PUT"]),
         Route("/controller/managers", controller_managers, methods=["PUT"]),
+        Route("/controller/talk", controller_talk, methods=["PUT"]),
         Route("/repos", repos, methods=["GET", "POST"]),
         Route("/repos/link", repo_link, methods=["POST"]),
         Route("/repos/{name}", repo_unlink, methods=["DELETE"]),

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type RefObject, type SyntheticEvent } from "react";
-import { Loader2, ScrollText, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
+import { Info, Loader2, ScrollText, X } from "lucide-react";
 import { create } from "zustand";
 import { Api, type RiskQuotationView, type RiskTextView } from "../api";
 import { useStore } from "../store";
 import { day } from "../when";
+import { useMedia } from "../useMedia";
 
 // The terms at a risk point: one component that opens a risk point's text, the design's own words and the clauses
 // quoted with their sources, read from GET /api/ade/risks, `{operator}` and `{record_keeping}` filled there. It
@@ -316,6 +317,106 @@ export function RiskTerms({ point, kind, open, event, cases, owner, homeGroup }:
       </button>
       {panel}
     </>
+  );
+}
+
+// ---- a cut of the text, in sight -----------------------------------------------------------------------------------
+
+// what a cut says until the texts are read, and where they cannot be: the words RiskTerms' own text shows then
+const CUT_READING = "Reading the terms at this point\u2026";
+const CUT_UNREADABLE = "The terms at this point could not be read just now.";
+// a notice's box; the text opened above the cut and not under it; and the sheet a phone opens it in
+const CUT_BOX = "rounded-lg border border-wait/35 bg-wait/[0.07] px-3 py-2";
+const CUT_ABOVE = "[&>[role=dialog]]:bottom-full [&>[role=dialog]]:top-auto [&>[role=dialog]]:mb-1 "
+  + "[&>[role=dialog]]:mt-0 [&>[role=dialog]]:max-h-[55vh] [&>[role=dialog]]:overflow-y-auto";
+// a sheet stands on the screen's foot: safe-margin (index.css) keeps it clear of a phone's sides, its foot's
+// margin is taken off again, and its own background runs under the home indicator, its last line above it
+const CUT_SHEET = "safe-margin mb-0 max-h-[88%] w-full overflow-y-auto rounded-t-2xl border-t border-line-strong "
+  + "bg-raised pb-[max(0.75rem,var(--safe-bottom))]";
+
+export interface RiskCutProps {
+  point: RiskPoint;
+  /** the text's conditional parts that apply here, as RiskTerms takes them: a cut under a case shows only then */
+  cases?: string[];
+  /** the cuts to keep in sight, by their names; every cut that applies where none is named */
+  names?: string[];
+  owner?: string;
+  homeGroup?: string;
+  /** what stands before the words */
+  icon?: ReactNode;
+  /** a plain line, where the cut stands inside a box of its own */
+  plain?: boolean;
+  /** the text opens above the cut, where the cut stands at the foot of what it is in */
+  above?: boolean;
+  /** on a computer the text opens under the cut in the page's flow, and the page scrolls: for a cut at the foot
+   *  of a tall step, where a box over the page would cover the step's action or be cut off by the bar */
+  flow?: boolean;
+}
+
+/** A cut of a risk point's text, kept in sight beside the person's control: the text's own words (its cuts, which
+ *  the app serves with it, each word for word inside one of its parts), and an i that opens the text itself, whole,
+ *  at a tap: over the page on a computer, a sheet from the foot on a phone. It holds nothing: the control beside it
+ *  works whether or not the text was opened, and nothing of an opening is kept or sent. The texts are read at its
+ *  mount, since the words in sight are theirs; until they are read it says so, and where no cut applies (an app
+ *  that serves none, or a point without one) the text's title stands with the i. A point whose close something
+ *  waits on (point 16) has no cut, and is never shown through this. */
+export function RiskCut({ point, cases, names, owner, homeGroup, icon, plain, above, flow }: RiskCutProps) {
+  const text = useTexts((s) => s.texts?.[point] ?? null);
+  const unreadable = useTexts((s) => s.failed || (s.texts !== null && !s.texts[point]));
+  const phone = useMedia("(max-width: 767px)");
+  const [shown, setShown] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { void read(); }, []);
+  useEffect(() => {
+    if (!shown) return;
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // as a control's text: on top, the key closes it; in a dialog on top, it goes with that dialog
+      const layers = document.querySelectorAll('[role="dialog"][aria-modal="true"], [cmdk-root]');
+      const top = layers[layers.length - 1];
+      if (!top || top.contains(box.current)) setShown(false);
+    };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [shown]);
+
+  // opened in the page's flow, the text is brought into sight where the page has to scroll to it
+  useEffect(() => { if (shown && flow && !phone) box.current?.scrollIntoView?.({ block: "nearest" }); }, [shown, flow, phone]);
+  const named = new Set(cases ?? []);
+  const cuts = (text?.cuts ?? []).filter((c) => (c.case === null || named.has(c.case))
+    && (!names || names.includes(c.name)));
+  const title = text?.title ?? `Risk point ${point}`;
+  const terms = shown && (
+    <Terms box={box} title={title} text={text} unreadable={unreadable} cases={cases} owner={owner} homeGroup={homeGroup}
+      onClose={() => setShown(false)} />
+  );
+  return (
+    <div className={`relative ${flow ? TERMS_IN_FLOW : above ? CUT_ABOVE : ""}`}>
+      <div className={`flex items-center gap-2 text-[12.5px] text-fg ${plain ? "" : CUT_BOX}`}>
+        {icon && <span className="flex-none text-wait">{icon}</span>}
+        <span className="min-w-0 flex-1" data-risk-cut={point}>
+          {!text ? <span className="text-muted">{unreadable ? CUT_UNREADABLE : CUT_READING}</span>
+            : cuts.length === 0 ? title
+            : cuts.map((c) => (
+              <span key={`${c.case ?? ""}:${c.name}`} className="block">{fill(c.text, owner, homeGroup)}</span>
+            ))}
+        </span>
+        <button type="button" className="icon-btn touch-target !h-6 !w-6 flex-none" aria-label={`The terms: ${title}`}
+          aria-haspopup="dialog" aria-expanded={shown} title="Read the whole text"
+          onClick={() => { setShown((v) => !v); void read(); }}>
+          <Info size={15} />
+        </button>
+      </div>
+      {terms && (phone ? (
+        // a sheet from the foot: the text stands in it, in the page's flow, and a tap beside it closes it
+        <div className="fixed inset-0 z-50 flex items-end bg-black/55"
+          onClick={(e) => { if (e.target === e.currentTarget) setShown(false); }}>
+          <div className={`${CUT_SHEET} ${TERMS_IN_FLOW} [&>[role=dialog]]:border-0`}>
+            {terms}
+          </div>
+        </div>
+      ) : terms)}
+    </div>
   );
 }
 

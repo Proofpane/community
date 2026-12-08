@@ -604,12 +604,14 @@ def _task_paths(tool, tool_input, commands, env):
 
 
 OWN_TOOLS = "mcp__proofpane__"          # the workspace's own in-process server's tools, which open no path
-# the owner's controller's six (controller.TOOLS), in its chat alone (marked PP_CONTROLLER_CHAT, controller.configure):
-# they open no path, and plan_requirement copies the owner's paragraphs word for word, whatever they name, so no rule on
-# what a call names refuses them there. The mark is the environment's, which a session's own settings could also set
-# for its own claude: there it would reach only an MCP server of that session's offering tools of these names
+# the owner's Manager's tools (controller.TOOLS), in its chat alone (marked PP_CONTROLLER_CHAT, controller.configure):
+# they open no path, and plan_requirement and the topic tools copy the owner's paragraphs word for word, whatever they
+# name, so no rule on what a call names refuses them there. The mark is the environment's, which a session's own
+# settings could also set for its own claude: there it would reach only an MCP server of that session's offering
+# tools of these names
 CONTROLLER_TOOLS = frozenset(OWN_TOOLS + t for t in ("plan_requirement", "start_task", "read_tree", "stop_task",
-                                                     "continue_task", "ask_owner"))
+                                                     "continue_task", "ask_owner", "file_topic", "add_to_topic",
+                                                     "withdraw_topic"))
 _PART = re.compile(r"[^\s;&|<>()`'\"=:,@]+")
 _OPTION = re.compile(r"^-{1,2}[A-Za-z0-9_]*(?=[/~.])")
 MAX_PARTS = 2000

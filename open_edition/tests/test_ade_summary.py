@@ -10,12 +10,12 @@ import pytest
 
 from conftest import signed_up
 from proofpane_open import store
-from proofpane_open.ade import agents, approvals, summary
+from proofpane_open.ade import agents, approvals, controller, summary
 from test_ade_link import paired, post
 from test_workspace_fly import ADMIN as FLY_ADMIN, fake  # noqa: F401  the fake Fly API, a fixture
 from workspace_fixtures import make_repo
 
-STAMPS = {"sessions", "repos", "approvals", "proposals", "asks", "links", "history"}
+STAMPS = {"sessions", "repos", "approvals", "proposals", "asks", "links", "history", "manager"}
 
 
 @pytest.fixture
@@ -55,7 +55,8 @@ def test_on_a_deployment_with_no_workspace_the_lists_of_the_channel_are_still_st
     assert got["asks"] is None and got["agents"] is None and got["proposals"] is None      # no connector either
     assert got["approvals"] == 0 and got["links"] == {"live": 0, "alerts": 0}
     assert set(got["stamps"]) == STAMPS
-    assert {k for k, v in got["stamps"].items() if v is None} == {"sessions", "repos", "asks", "proposals"}
+    # the Manager's routes refuse an account with no workspace and no linked session: its view has no stamp
+    assert {k for k, v in got["stamps"].items() if v is None} == {"sessions", "repos", "asks", "proposals", "manager"}
     assert all(len(v) == 16 and int(v, 16) >= 0 for v in got["stamps"].values() if v is not None)
 
 
@@ -99,6 +100,107 @@ def test_a_running_workspace_s_lists_are_stamped_and_a_stamp_moves_only_with_its
     assert {k for k in STAMPS if moved["stamps"][k] != one["stamps"][k]} == {"sessions"}
     # each stamp is the digest of the list its own route serves
     assert moved["stamps"]["repos"] == summary.stamp(client.get("/api/ade/workspace/repos", headers=h).json())
+
+
+def test_the_manager_s_view_is_stamped_and_its_stamp_moves_only_with_it(client, local):
+    h = signed_up(client)
+    user = {"id": _user_id(client, h)}
+    one = _read(client, h)
+    # an account its routes answer has a stamp before any Manager is set up: the digest of what the route serves
+    served = client.get("/api/ade/controller", headers=h).json()
+    assert one["stamps"]["manager"] == summary.stamp(summary._drawn(served))
+    assert client.get("/api/ade/controller", headers=h).json()["controller"] is None
+    assert _read(client, h)["stamps"] == one["stamps"]
+    # reading the summary set no Manager up: the stamp is of a read of the store, which makes no row
+    with store.connect() as db:
+        assert controller._row(db, user["id"]) is None
+    # a goal sent moves the Manager's stamp, and no other
+    controller.change_settings(user, {"cap": 2})
+    controller.add_request(user, "Make the README say hello.")
+    moved = _read(client, h)
+    assert {k for k in STAMPS if moved["stamps"][k] != one["stamps"][k]} == {"manager"}
+    served = client.get("/api/ade/controller", headers=h).json()
+    assert moved["stamps"]["manager"] == summary.stamp(summary._drawn(served))
+    # and it says nothing of what the view holds: sixteen hex digits, the goal's words nowhere in the answer
+    assert len(moved["stamps"]["manager"]) == 16 and int(moved["stamps"]["manager"], 16) >= 0
+    assert "README" not in json.dumps(moved)
+
+
+def test_the_manager_s_stamp_moves_only_with_what_the_page_draws(client, local):
+    h = signed_up(client)
+    user = {"id": _user_id(client, h)}
+    controller.change_settings(user, {"cap": 2})
+    one = _read(client, h)["stamps"]["manager"]
+    before = client.get("/api/ade/controller", headers=h).json()["controller"]
+    # what the page does not draw moves by itself, at each sync and each packet: the stamp stays where it was, so an
+    # idle page reads nothing again
+    with store.connect() as db:
+        db.execute("UPDATE ade_controllers SET state_at = 1790000003, read_at = 1790000000, read_behind_at = "
+                   "1790000001, packet_at = 1790000002, packet_digest = 'd', end_all = end_all + 1, room = ? "
+                   "WHERE user_id = ?", (json.dumps({"window": "open", "until": 1790000004}), user["id"]))
+    after = client.get("/api/ade/controller", headers=h).json()["controller"]
+    assert {k for k in after if after[k] != before[k]} == set(summary.UNDRAWN)        # each of them moved, and no other
+    assert _read(client, h)["stamps"]["manager"] == one
+    # every setting the view serves is one the page takes or one the stamp leaves out: none is in the stamp undrawn
+    assert set(after) == _page_settings() | set(summary.UNDRAWN)
+    # what the page draws moves it
+    controller.change_settings(user, {"cap": 3})
+    assert _read(client, h)["stamps"]["manager"] != one
+    # a holder's last hearing moves at each of its posts, and is said only of one gone silent
+    view = {"controller": None, "holder": {"link": "L1", "silent": False, "last_heard_at": 5}}
+    later = {"controller": None, "holder": {"link": "L1", "silent": False, "last_heard_at": 9}}
+    assert summary.stamp(summary._drawn(view)) == summary.stamp(summary._drawn(later))
+    silent = {"controller": None, "holder": {"link": "L1", "silent": True, "last_heard_at": 5}}
+    assert summary._drawn(silent)["holder"]["last_heard_at"] == 5
+    assert summary.stamp(summary._drawn(silent)) != summary.stamp(summary._drawn(view))
+
+
+def _page_controller():
+    import pathlib
+    return (pathlib.Path(__file__).resolve().parent.parent / "ui" / "src" / "controller.ts").read_text(encoding="utf-8")
+
+
+def _page_settings():
+    """The Manager's settings the page takes: the names its one type for them declares (ui/src/controller.ts)."""
+    import re
+    declared = re.search(r"export interface ControllerSettings \{\n(.*?)\n\}", _page_controller(), re.S).group(1)
+    names = set(re.findall(r"^  ([a-z_]+)\??: ", declared, re.M))
+    assert len(names) >= 20 and {"state", "account", "cap"} <= names            # the type was found, whole
+    return names
+
+
+def test_the_page_takes_none_of_what_the_manager_s_stamp_leaves_out():
+    # The stamp leaves a setting out because no part of the page draws it. Every file of the page that reads the
+    # Manager's view reads its settings through one type and one parser (ControllerSettings, settingsOf): with a
+    # setting in neither, no file can read it (the page's compiler refuses the name), and a file that takes it by
+    # another name has nothing to take. A setting that comes to be drawn is put in both, and then leaves UNDRAWN.
+    import re
+    assert _page_settings() & set(summary.UNDRAWN) == set()
+    parser = re.search(r"\nfunction settingsOf\(.*?\n\}\n", _page_controller(), re.S).group(0)
+    assert [name for name in summary.UNDRAWN if re.search(r"\b%s\b" % name, parser)] == []
+    # and the parser gives the page each setting its type declares, from the served field of the same name
+    assert set(re.findall(r"\bs\.([a-z_]+)\b", parser)) == _page_settings()
+    # No other file of the page asks the Manager's route by itself: each that names it is the one that holds the
+    # parser, or stands in for the server in the page's own checks (a kit, a harness). One that read the route raw,
+    # under a type of its own, could take a setting the stamp leaves out with nothing here seeing it
+    import pathlib
+    src = pathlib.Path(__file__).resolve().parent.parent / "ui" / "src"
+    naming = sorted(str(f.relative_to(src)) for f in src.rglob("*.ts*")
+                    if ".test." not in f.name and "/api/ade/controller" in f.read_text(encoding="utf-8"))
+    assert naming == ["controller.ts", "layoutHarness.tsx", "shellTestkit.ts"], naming
+
+
+def test_with_no_workspace_the_manager_is_stamped_once_a_session_is_linked(client, monkeypatch):
+    monkeypatch.delenv("OPEN_EDITION_ADE", raising=False)
+    h = signed_up(client)
+    assert _read(client, h)["stamps"]["manager"] is None
+    assert client.get("/api/ade/controller", headers=h).status_code == 404      # as its own route refuses it
+    paired(client, h)
+    got = _read(client, h)
+    assert got["stamps"]["manager"] == summary.stamp(client.get("/api/ade/controller", headers=h).json())
+    # another account's link gives this one nothing
+    other = signed_up(client, "second-admin@example.com")
+    assert _read(client, other)["stamps"]["manager"] is None
 
 
 def test_a_workspace_that_does_not_run_is_not_asked_for_its_lists(client, local, monkeypatch):

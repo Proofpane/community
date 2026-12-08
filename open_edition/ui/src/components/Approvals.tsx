@@ -17,6 +17,9 @@ import { CameBack, TakenLine, useActs } from "./Acting";
 import { chatAskKey } from "./ChatPane";
 import { confirmPresence } from "../presence";
 import { clock, day, dayTime, full } from "../when";
+import type { Waits } from "../waits";
+import { useManager } from "../managerView";
+import { ManagerWaits } from "./path/ManagerWaits";
 
 /** The efforts a Claude Code ask may start with: the installed Claude Code's own, as a chat's are offered,
  *  "" being its default, and the one the ask names kept as itself when it is not among them. */
@@ -83,10 +86,18 @@ function Acted({ acts, at, said = true }: { acts: ReturnType<typeof useActs>; at
  *  chat asks about, the sessions agents asked for (the agent's asks.py), which start only when the owner starts them,
  *  the asks for more in a task's grant (TaskGrant.tsx), which change nothing until the owner signs them with a passkey,
  *  what the owner's linked sessions report as waiting (LinkInbox.tsx: their prompts, questions and proposals), and
- *  commands a hook held (with an app's proposed answer on its own item). */
+ *  commands a hook held (with an app's proposed answer on its own item). And, with `waits` (the one count, waits.ts),
+ *  what stood elsewhere on the page: the Manager's open questions, a goal that waits for the go and a sub-goal's
+ *  manager that needs the owner, each decided here; a linked session's waiting and the agents' runs that wait, each a
+ *  line that opens its place (path/ManagerWaits.tsx). */
 export function Approvals(props: { records: SessionRecord[]; requests: HookRequest[]; sessionAsks?: SessionAsk[]; proposals?: Proposal[]; grantWidenings?: GrantWideningView[]; onClose: () => void; onOpen: (id: string) => void;
   /** the linked sessions' item a link opened (App.tsx's #item=<seq>), brought into view */
-  item?: number }) {
+  item?: number;
+  /** the one count's own lists, for what the Manager, a linked session's waiting and the agents add to this list */
+  waits?: Waits;
+  onChannel?: () => void;
+  onAgents?: () => void;
+  onRepository?: () => void }) {
   const setError = useStore((s) => s.setError);
   const refresh = useStore((s) => s.refresh);
   const refreshApprovals = useStore((s) => s.refreshApprovals);
@@ -110,8 +121,14 @@ export function Approvals(props: { records: SessionRecord[]; requests: HookReque
   // a prompt a Close hid that still waits: never counted (they hid it), but the empty state says it waits below
   const hiddenWaiting = useStore((s) => { const h = s.links?.hidden_waiting; return Array.isArray(h) && h.length > 0; });
   const widenings = props.grantWidenings || [];
+  // the sessions the Manager started with a task its manager wrote: such a session's task is a model's words,
+  // and is marked so where it heads a card (a session started by hand carries the person's own task)
+  const view = useManager((s) => s.view);
+  const written = new Set([...(view?.requirements ?? []).flatMap((q) => q.tasks), ...(view?.other_sessions ?? [])]
+    .filter((t) => t.session && t.text).map((t) => t.session));
   const none = asks.length === 0 && props.requests.length === 0 && terminals.length === 0 && wanted.length === 0
-    && byApp(proposals, props.requests).length === 0 && linked === 0 && widenings.length === 0;
+    && byApp(proposals, props.requests).length === 0 && linked === 0 && widenings.length === 0
+    && (!props.waits || props.waits.manager + props.waits.linked.length + props.waits.agents === 0);
   useEscape(props.onClose);
   const panel = useRef<HTMLElement>(null);
   useFocusInto(panel);
@@ -183,6 +200,10 @@ export function Approvals(props: { records: SessionRecord[]; requests: HookReque
             </div>
           )}
           <Proposals proposals={proposals} requests={props.requests} />
+          {props.waits && (
+            <ManagerWaits w={props.waits} onChannel={props.onChannel} onAgents={props.onAgents}
+              onRepository={props.onRepository} />
+          )}
           {asks.map(({ r, a }) => (
             <div key={`${r.id}-${a.id}`} className="rounded-lg border border-wait/50 bg-wait/[0.05] p-3">
               <button className="mb-1 block max-w-full truncate text-left text-[11.5px] text-muted hover:text-fg" onClick={() => props.onOpen(r.id)}>
@@ -200,7 +221,12 @@ export function Approvals(props: { records: SessionRecord[]; requests: HookReque
           ))}
           {terminals.map((r) => (
             <div key={`t-${r.id}`} className="rounded-lg border border-wait/50 bg-wait/[0.05] p-3">
-              <div className="mb-1 truncate text-[11.5px] text-muted">{(r.task || "").split("\n")[0]} · {r.repo}</div>
+              {written.has(r.id) && (
+                <div className="text-[10.5px] text-faint">a model's words (the task, as its manager wrote it)</div>
+              )}
+              <div className={`mb-1 truncate text-[11.5px] text-muted ${written.has(r.id) ? "italic" : ""}`}>
+                {(r.task || "").split("\n")[0]}{" \u00b7 "}{r.repo}
+              </div>
               <div className="mb-2 text-[12.5px]">{r.activity?.message || "Claude Code is waiting for you in its terminal."}</div>
               <button className="btn btn-sm btn-primary" onClick={() => props.onOpen(r.id)}>Open its terminal</button>
             </div>

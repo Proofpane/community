@@ -254,16 +254,20 @@ WORDS = {
     "agent-look": ("An agent needs a look", "Open Agents.", "/app/#agents"),
     "schedule-missed": ("An agent's schedule did not start a run", "Open Agents.", "/app/#agents"),
     # the controller's (ade/controller.py): its open question, and a session it started outside its bounds or an action
-    # of its the app did not take; the control view is the main panel's default
-    "controller-question": ("The Manager asks you something", "Open the control view to read it.", "/app/"),
-    "controller-look": ("The Manager needs a look", "Open the control view.", "/app/"),
+    # of its the app did not take. The app opens on the Manager's conversation, which holds its question; what is
+    # read in the control view is opened there by its own link (#control), since the app no longer opens on it. The
+    # page follows that link to the control view only while the workspace runs, and to the Manager's home else
+    "controller-question": ("The Manager asks you something", "Open the Manager's conversation to read it.", "/app/"),
+    "controller-look": ("The Manager needs a look", "Open the control view.", "/app/#control"),
     # a requirement's own manager: one done or needing its owner, one that
-    # has waited WAIT_TOLD for a place, and a start of the controller's own the cap refused that long ago
-    "controller-manager": ("A requirement's manager needs you", "Open the control view.", "/app/"),
+    # has waited WAIT_TOLD for a place, and a start of the controller's own the cap refused that long ago. The first
+    # waits for its owner with no machine kept up, and is a term of the page's one count: Approvals, the one list,
+    # holds it with its Resume whether or not the workspace runs
+    "controller-manager": ("A requirement's manager needs you", "Open Approvals.", "/app/#approvals"),
     "controller-manager-waits": ("A requirement's manager waits for a place",
-                                 "Open the control view: free a place, then Resume it.", "/app/"),
+                                 "Open the control view: free a place, then Resume it.", "/app/#control"),
     "controller-cap-waits": ("The Manager waits for a place",
-                             "Open the control view: free a place, then tell the Manager.", "/app/"),
+                             "Open the control view: free a place, then tell the Manager.", "/app/#control"),
     "hook-missed": ("An agent's hook did not start a run", "Open Agents.", "/app/#agents"),
     "more": (TITLE, "{count} more things need you in the ADE.", "/#ade"),
     "test": (TITLE, "Notifications reach this device.", "/app/"),

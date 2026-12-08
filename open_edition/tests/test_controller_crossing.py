@@ -130,7 +130,7 @@ def test_the_app_s_sync_and_the_workspace_s_routes_agree_on_every_field(agent):
     assert "--setting-sources=" in args               # no settings read from files: no CLAUDE.md, no hooks of theirs
     assert args[args.index("--allowedTools") + 1].split(",") == [
         f"mcp__proofpane__{t}" for t in ("plan_requirement", "start_task", "read_tree", "stop_task", "continue_task",
-                                        "ask_owner")]
+                                        "ask_owner", "file_topic", "add_to_topic", "withdraw_topic")]
     assert args[args.index("--model") + 1] == "opus" and args[args.index("--effort") + 1] == "xhigh"
     controller.sync(user, agent.endpoint, call=REAL_CALL)
     with store.connect() as db:

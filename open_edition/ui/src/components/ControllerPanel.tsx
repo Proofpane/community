@@ -3,20 +3,22 @@ import {
   Bot, ChevronDown, ChevronRight, Link2, Loader2, MessageSquare, OctagonX, Play, Power, ScrollText, Send,
   SlidersHorizontal, Square,
 } from "lucide-react";
-import { Api, ApiError, OLD_SIGN_IN, type AccountOwnerView } from "../api";
+import { Api, APP, signingHost, type AccountOwnerView } from "../api";
 import { EFFORT_NAMES, MODEL_NAMES, type Capabilities } from "../chatSettings";
 import {
   ControllerApi, type Attempt, type Check, type CheckResult, type ControllerSettings, type ControllerView, type Decision,
   type Holder, type HolderLink, type HolderOffer, type Line, type Manager, type ManagerState, type Protected,
   type Question, type Request, type Requirement, type RoundOutput, type SettingsPatch, type Task,
 } from "../controller";
-import { prepareHolder, prepareSigned, signPrepared, type HoldSettings, type Prepared } from "../passkey";
+import { aborted, errorWords, failedWords, signedOut, staleSignIn, type Run, type Ask } from "../managerView";
+import { prepareHolder, prepareSigned, signPrepared, signsHere, type HoldSettings, type Prepared } from "../passkey";
 import { EVERY, useVisibleEvery } from "../sessionMap";
 import { useStore } from "../store";
 import { dayTime } from "../when";
 import { Confirm } from "./bits";
 import { ManagerAccountSetup } from "./ManagerAccountSetup";
-import { RiskTerms, TERMS_IN_FLOW } from "./RiskTerms";
+import { RiskCut, RiskTerms, TERMS_IN_FLOW } from "./RiskTerms";
+import { InfoButton } from "./path/parts";
 
 // The controller's panel in the control view, on the app's controller routes
 // (controller.ts). It reads the controller's whole view every 3 seconds while the page is visible (useVisibleEvery, as
@@ -33,27 +35,13 @@ import { RiskTerms, TERMS_IN_FLOW } from "./RiskTerms";
 // so its notice opens over the On control, as a New task's Auto-resume opens it (AgentTask.tsx), each time the owner
 // comes to turn it on; it holds nothing.
 
-/** What a failed read of the controller says: the server's own words, or, where the server is older than the controller
- *  routes (its framework answering only "Not Found"), that it has none yet; a page not signed in says to sign in. */
-function failedWords(e: unknown): string {
-  if (e instanceof ApiError && e.status === 404 && e.message === "Not Found") {
-    return "This server does not have the Manager yet: it comes with a later version of Proofpane Community.";
-  }
-  if (e instanceof ApiError && e.status === 401) return "This page is not signed in: sign in again, then reload it.";
-  return e instanceof Error ? e.message : String(e);
-}
-const aborted = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
-// a 401 answered to the sign-in the page had before it signed in again ("Sign out everywhere" mints a new one): no
-// sign-out, and the next read carries the new one (as ControlView does)
-const staleSignIn = (e: unknown) => e instanceof ApiError && e.status === 401 && e.message === OLD_SIGN_IN;
-const signedOut = (e: unknown) => e instanceof ApiError && e.status === 401 && !staleSignIn(e);
-const errorWords = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : String(e));
+// what a failed read says, and which refusals are only a read overtaken: managerView.ts, the page's own read's
 const when = (t: number | null) => (t ? dayTime(t) : "");
 
 // A goal's checks. What a check is, beside the goal form's checks; the
 // words on protected paths, which one component gives beside every set of checks (ProtectedNote); and the notes on a
 // task's row
-const CHECKS_NOTICE = "A check is a command in a program the session committed, which the workspace runs unattended and " +
+export const CHECKS_NOTICE = "A check is a command in a program the session committed, which the workspace runs unattended and " +
   "ungated as its own user, in a fresh checkout of the commit it judges. Its checkout is git's own, of a clone of the " +
   "session's branch that each round makes, made just before the check runs and only while that clone is as it was " +
   "made: it holds the commit as git checks it out, with that branch's history, and none of the repository's " +
@@ -81,6 +69,23 @@ function ProtectedNote() {
   return <p className="text-[10.5px] text-faint">{PROTECTED_WORDS}</p>;
 }
 
+// what a check can reach, in one short line, as a part of the Manager's path gives it (4.341's rule)
+export const CHECKS_RISK_LINE = "A check runs unattended as the workspace's user, and can read every account's folder "
+  + "and the GitHub sign-in.";
+/** What a check is and the words on protected paths, as a part of the Manager's path gives them: one short line, the
+ *  rest behind its i (the conversation's form for a topic's checks, the page's checks beside the switches). */
+export function ChecksBrief() {
+  return (
+    <div className="flex items-start gap-2 text-[11.5px] text-muted">
+      <span className="min-w-0 flex-1">{CHECKS_RISK_LINE}</span>
+      <InfoButton label="More about checks" title="Checks">
+        <p>{CHECKS_NOTICE}</p>
+        <p>{PROTECTED_WORDS}</p>
+      </InfoButton>
+    </div>
+  );
+}
+
 /** The owner's words, or a model's, shown as text: newlines kept, never markup, and never empty (a blank shows as a
  *  dash so the row is not read as missing). */
 function Words({ text, whose }: { text: string; whose: string }) {
@@ -93,7 +98,7 @@ function Words({ text, whose }: { text: string; whose: string }) {
 }
 
 /** A note the app leaves on a model's text it made plain: that it shortened it, or removed characters it hides. */
-function Cleaned({ cut, removed }: { cut: boolean; removed: number }) {
+export function Cleaned({ cut, removed }: { cut: boolean; removed: number }) {
   const bits = [cut ? "shortened" : "", removed > 0 ? `${removed} hidden ${removed === 1 ? "character" : "characters"} removed` : ""].filter(Boolean);
   return bits.length ? <span className="text-[10.5px] text-faint"> ({bits.join(", ")})</span> : null;
 }
@@ -162,21 +167,32 @@ export function ControllerPanel({ onOpenSession, onLink }: {
         <div className="px-3 py-2.5">
           {error && <p role="alert" className="mb-2 text-[12px] text-fail">{error}</p>}
           {!ready && !error && <div className="flex justify-center py-6 text-muted"><Loader2 size={15} className="animate-spin" aria-label="Reading the Manager" /></div>}
-          {ready && view && !view.controller && (
-            <SetUp caps={caps} busy={busy} run={run} actionError={actionError} onLink={onLink} />
-          )}
-          {ready && view && view.controller && (
+          {/* one list of parts whether or not it is set up, so that the chooser of a linked session is the same
+              one before and after: reading the linked sessions sets the Manager up (the app makes its row), and a
+              review opened before that stays open through it (later list 572) */}
+          {ready && view && (
             <LinkNames.Provider value={view.holder?.name ? { [view.holder.link]: view.holder.name } : {}}>
-            <div className="space-y-3">
+            <div className={view.controller ? "space-y-3" : "space-y-2"}>
+              {!view.controller && (
+                <p className="text-[12px] text-muted">
+                  The Manager is not set up yet. Choose the account it runs on, or a linked session below, to set it
+                  up; it stays off until you turn it on.
+                </p>
+              )}
               {actionError && <p role="alert" className="text-[12px] text-fail">{actionError}</p>}
-              <Controls c={view.controller} busy={busy} run={run} onOpenSession={onOpenSession} />
-              <Settings c={view.controller} caps={caps} busy={busy} run={run} />
-              <LinkedManager holder={view.holder} busy={busy} run={run} onLink={onLink} />
-              <Goals view={view} busy={busy} run={run} />
-              <SubGoals view={view} busy={busy} run={run} />
-              <OtherSessions sessions={view.other_sessions} />
-              <QuestionsAndDecisions view={view} busy={busy} run={run} />
-              <Log />
+              {!view.controller && <AccountPicker account={null} busy={busy} run={run} />}
+              {view.controller && <Controls c={view.controller} busy={busy} run={run} onOpenSession={onOpenSession} />}
+              {view.controller && <Settings c={view.controller} caps={caps} busy={busy} run={run} />}
+              <LinkedManager key="linked" holder={view.holder} busy={busy} run={run} onLink={onLink} />
+              {!view.controller && (
+                <p className="text-[11px] text-faint">Once it has an account you can set how many sessions it may hold at once, the models and efforts its tasks may take, and its own chat, below.</p>
+              )}
+              {!view.controller && <SettingsNote caps={caps} />}
+              {view.controller && <Goals view={view} busy={busy} run={run} />}
+              {view.controller && <SubGoals view={view} busy={busy} run={run} />}
+              {view.controller && <OtherSessions sessions={view.other_sessions} />}
+              {view.controller && <QuestionsAndDecisions view={view} busy={busy} run={run} />}
+              {view.controller && <Log />}
             </div>
             </LinkNames.Provider>
           )}
@@ -197,26 +213,6 @@ function StateBadge({ state }: { state: ControllerSettings["state"] }) {
   return <span className={`ml-auto text-[11.5px] font-medium ${s.cls}`}>{s.label}</span>;
 }
 
-/** Before the owner has set the controller up (its view's controller is null): the one thing to do is choose the account
- *  it runs on, which sets it up; the rest of the settings are then the Settings section's. */
-function SetUp({ caps, busy, run, actionError, onLink }: {
-  caps: Capabilities; busy: boolean; run: Run; actionError: string | null; onLink?: () => void;
-}) {
-  return (
-    <div className="space-y-2">
-      <p className="text-[12px] text-muted">
-        The Manager is not set up yet. Choose the account it runs on, or a linked session below, to set it up; it stays
-        off until you turn it on.
-      </p>
-      {actionError && <p role="alert" className="text-[12px] text-fail">{actionError}</p>}
-      <AccountPicker account={null} busy={busy} run={run} />
-      <LinkedManager holder={null} busy={busy} run={run} onLink={onLink} />
-      <p className="text-[11px] text-faint">Once it has an account you can set how many sessions it may hold at once, the models and efforts its tasks may take, and its own chat, below.</p>
-      <SettingsNote caps={caps} />
-    </div>
-  );
-}
-
 // ---- a linked session as the Manager (ade/manager_link.py) --------------------------------------------------------
 
 export const LINKED_WORDS = "A session linked to the ADE may hold the Manager's role in an account's place: no " +
@@ -232,16 +228,27 @@ export const OWN_MACHINE_WORDS = "A linked Manager's tasks run on its own machin
 export const SIGNED_GOAL_WORDS = "A linked session is the Manager: each goal you send it is signed with your " +
   "passkey, its words alone, so that no one but you can make one up. Checks and protected paths are no part of what " +
   "you sign.";
-const REVIEW_LIFE_MS = 4 * 60 * 1000;            // the server takes a nonce for five minutes: sign within four of it
+export const REVIEW_LIFE_MS = 4 * 60 * 1000;            // the server takes a nonce for five minutes: sign within four of it
 // how long a goal signed to a linked Manager waits for its session to take it: a day (the most a command lives,
 // link_commands.LIFE_MAX), within the hold's own end
-const GOAL_LIFE = 86400;
+export const GOAL_LIFE = 86400;
+// where the page cannot sign: where the signature can be made, in the panel's own words, as Linked sessions says it
+// of a command (Channel's SIGN_ELSEWHERE); later list 573. An app's pages sign nothing, so its words name a browser
+// at the server's address; a browser at that address that offers no passkey (an old one, or a page not served
+// securely) is told so. The address is the app's server's, or the page's own in a browser (api.ts's signingHost).
+const signedElsewhere = (what: string, act: string) => (APP
+  ? `${what} is signed with one of your passkeys, which work only in a browser at ${signingHost(useStore.getState().links?.public_url)}: ${act} it from `
+    + "there."
+  : `${what} is signed with one of your passkeys, which this browser does not offer: ${act} it from a browser that `
+    + `does, at ${signingHost(useStore.getState().links?.public_url)}.`);
+export const CHOICE_SIGNED_ELSEWHERE = () => signedElsewhere("The choice", "make");
+export const GOAL_SIGNED_ELSEWHERE = () => signedElsewhere("A goal to a linked Manager", "send");
 export const HOLD_ENDED_GOAL_WORDS = "Its hold has ended: the linked session that was the Manager holds nothing now. " +
   "Sign it again, choose another session or an account, or take the role back, before you send a goal.";
 
 /** The settings a linked session would hold the role under, in words, as the review names them before the owner
  *  signs their digest (passkey.settingsDigest). */
-function holdWords(s: HoldSettings): string {
+export function holdWords(s: HoldSettings): string {
   const names = (xs: string[], map: Record<string, string>) => (xs.length ? xs.map((x) => map[x] ?? x).join(", ")
     : "none");
   const go = s.confirm_plans ? "your go on each plan" : "no wait for your go";
@@ -281,8 +288,8 @@ function HolderNow({ holder, busy, run }: { holder: Holder; busy: boolean; run: 
 
 /** One of the owner's live links, offered as the Manager: a silent one shown and not offered, one whose own calls are
  *  none of Proofpane's with the words that say so. */
-function HolderChoice({ l, chosen, busy, choose }: {
-  l: HolderLink; chosen: boolean; busy: boolean; choose: (l: HolderLink) => void;
+function HolderChoice({ l, chosen, busy, choose, here }: {
+  l: HolderLink; chosen: boolean; busy: boolean; choose: (l: HolderLink) => void; here: boolean;
 }) {
   const heard = l.last_heard_at ? `last heard ${dayTime(l.last_heard_at)}` : "not heard from yet";
   return (
@@ -292,9 +299,12 @@ function HolderChoice({ l, chosen, busy, choose }: {
       <span className="text-faint">{heard}</span>
       {l.silent && <span className="text-wait">silent: not offered</span>}
       {l.notice && <span className="basis-full text-[11px] text-wait">{l.notice}</span>}
-      <button className="btn btn-sm" disabled={busy || !l.offered || chosen} onClick={() => choose(l)}>
-        Make it the Manager
-      </button>
+      {/* offered where the page can sign: elsewhere the list is read, and the words under it say where to sign */}
+      {here && (
+        <button className="btn btn-sm" disabled={busy || !l.offered || chosen} onClick={() => choose(l)}>
+          Make it the Manager
+        </button>
+      )}
     </li>
   );
 }
@@ -303,15 +313,77 @@ function HolderChoice({ l, chosen, busy, choose }: {
  *  linked sessions are read only while the owner has the chooser open; choosing one reviews what is signed, then signs
  *  it with a passkey, the prompt first, nothing awaited before it. The open chooser says how a session comes to be on
  *  its list, and offers Link a session (`onLink`), Linked sessions' own form. */
-function LinkedManager({ holder, busy, run, onLink }: {
+/** A choice of a linked session as the Manager, reviewed and not yet signed: what the passkey will sign. */
+export interface HolderReview { prepared: Prepared; link: string; name: string; settings: HoldSettings; at: number }
+
+/** The words of the review, whole: what the signature covers, which is never cut. */
+export function holderReviewWords(review: HolderReview): string {
+  const until = Number(review.prepared.payload.expires_at);
+  const key = review.prepared.allow.length ? "hardware key" : "passkey";
+  return `You are making the linked session ${review.name} the Manager` +
+    `${until ? ` until ${dayTime(until)}` : ""}, under ${holdWords(review.settings)}, as set now. Sign ` +
+    `with your ${key} to make it so.`;
+}
+
+/** How a signing ended. "done": the holder is kept and what came after it was done. "kept": the holder is kept, and
+ *  what came after it was refused (the run says the refusal): the signature has landed, so nothing is left to sign.
+ *  null: nothing was kept (the passkey's prompt closed, the app refusing the holder, a review too old). */
+export type Signed = "done" | "kept" | null;
+
+/** Choosing a linked session as the Manager, in the one place that signs it: `choose` reviews what is signed (the
+ *  payload prepared, nothing awaited before the passkey's prompt later), `sign` signs it with a passkey and gives it
+ *  to the app, then does `then` in the same act (the path's step turns the Manager on with it), and says how that
+ *  ended. The panel's chooser and the path's step 2 both use it, so the page has one caller that signs a holder. */
+export function useHolderChoice(run: Run, settings: HoldSettings | null | undefined) {
+  const [review, setReview] = useState<HolderReview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const choose = async (l: Pick<HolderLink, "id" | "name">, known = true) => {
+    if (!known) return;
+    setError(null);
+    if (!settings) {
+      setError("The settings the role would be held under could not be read just now: choose the session again.");
+      return;
+    }
+    try {
+      setReview({ prepared: await prepareHolder(l.id, settings), link: l.id, name: l.name, settings, at: Date.now() });
+    } catch (e) {
+      setError(errorWords(e));
+    }
+  };
+  // `ask` is how the signature's own request is waited for, where its caller bounds it (the path's step 2); the
+  // passkey's prompt before it waits for the person, and is never inside it
+  const sign = async (then?: () => Promise<unknown>, ask?: Ask): Promise<Signed> => {
+    if (!review) return null;
+    if (Date.now() - review.at > REVIEW_LIFE_MS) {
+      setReview(null);
+      setError("This review is more than four minutes old: choose the session again.");
+      return null;
+    }
+    const p = review.prepared;
+    const holder = { kept: false };
+    // the passkey's prompt first: nothing is awaited before it
+    const ok = await run(async () => {
+      const signed = await signPrepared(p);
+      await (ask ? ask((signal) => ControllerApi.setHolder(signed, signal)) : ControllerApi.setHolder(signed));
+      holder.kept = true;
+      if (then) await then();
+    });
+    // once the signature has landed the review is done with, whatever came after it: what it signed is used, and
+    // signing it again would be refused as a replay
+    if (holder.kept) setReview(null);
+    return ok ? "done" : holder.kept ? "kept" : null;
+  };
+  return { review, error, choose, sign, drop: () => { setReview(null); setError(null); } };
+}
+
+export function LinkedManager({ holder, busy, run, onLink }: {
   holder: Holder | null; busy: boolean; run: Run; onLink?: () => void;
 }) {
+  const here = signsHere();
   const [choosing, setChoosing] = useState(false);
   const [offer, setOffer] = useState<HolderOffer | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [review, setReview] = useState<{ prepared: Prepared; name: string; settings: HoldSettings; at: number } | null>(
-    null);
-  const [error, setError] = useState<string | null>(null);
+  const { review, error, choose, sign, drop } = useHolderChoice(run, offer?.settings);
   useVisibleEvery(choosing, 15000, async (signal) => {
     try {
       const got = await ControllerApi.holders(signal);
@@ -325,40 +397,13 @@ function LinkedManager({ holder, busy, run, onLink }: {
       return false;
     }
   });
-  const choose = async (l: HolderLink) => {
-    if (!offer) return;
-    setError(null);
-    const settings = offer.settings;
-    if (!settings) {
-      setError("The settings the role would be held under could not be read just now: choose the session again.");
-      return;
-    }
-    try {
-      setReview({ prepared: await prepareHolder(l.id, settings), name: l.name, settings, at: Date.now() });
-    } catch (e) {
-      setError(errorWords(e));
-    }
-  };
-  const sign = () => {
-    if (!review) return;
-    if (Date.now() - review.at > REVIEW_LIFE_MS) {
-      setReview(null);
-      setError("This review is more than four minutes old: choose the session again.");
-      return;
-    }
-    const p = review.prepared;
-    void run(async () => { await ControllerApi.setHolder(await signPrepared(p)); })
-      .then((ok) => { if (ok) setReview(null); });
-  };
-  const until = review ? Number(review.prepared.payload.expires_at) : null;
-  const key = review?.prepared.allow.length ? "hardware key" : "passkey";
   return (
     <div className="space-y-2" role="group" aria-label="A linked session as the Manager">
       <h4 className="text-[12px] font-semibold">A linked session as the Manager</h4>
       {holder && <HolderNow holder={holder} busy={busy} run={run} />}
       <p className="text-[11px] text-faint">{LINKED_WORDS}</p>
       <button className="btn btn-sm" aria-expanded={choosing}
-        onClick={() => { setChoosing(!choosing); setReview(null); }}>
+        onClick={() => { setChoosing(!choosing); drop(); }}>
         {choosing ? "Hide the linked sessions" : "Choose a linked session\u2026"}
       </button>
       {choosing && failed && (
@@ -370,11 +415,12 @@ function LinkedManager({ holder, busy, run, onLink }: {
       {choosing && offer && offer.links.length > 0 && (
         <ul className="space-y-1">
           {offer.links.map((l) => (
-            <HolderChoice key={l.id} l={l} busy={busy} choose={(x) => void choose(x)}
+            <HolderChoice key={l.id} l={l} busy={busy} choose={(x) => void choose(x, !!offer)} here={here}
               chosen={holder?.live === true && holder.link === l.id} />
           ))}
         </ul>
       )}
+      {choosing && !here && <p className="text-[11.5px] text-wait">{CHOICE_SIGNED_ELSEWHERE()}</p>}
       {choosing && (
         <div className="flex flex-wrap items-center gap-2">
           <p className="basis-full text-[11px] text-faint">{HOW_LINKED_WORDS}</p>
@@ -388,14 +434,10 @@ function LinkedManager({ holder, busy, run, onLink }: {
       {review && (
         <div className="space-y-1 rounded border border-line px-2 py-1.5" role="group"
           aria-label="Sign the Manager's holder">
-          <p className="text-[12px]">
-            {`You are making the linked session ${review.name} the Manager` +
-              `${until ? ` until ${dayTime(until)}` : ""}, under ${holdWords(review.settings)}, as set now. Sign ` +
-              `with your ${key} to make it so.`}
-          </p>
+          <p className="text-[12px]">{holderReviewWords(review)}</p>
           <div className="flex gap-2">
-            <button className="btn btn-sm" disabled={busy} onClick={sign}>Sign</button>
-            <button className="btn btn-sm" disabled={busy} onClick={() => setReview(null)}>Cancel</button>
+            <button className="btn btn-sm" disabled={busy} onClick={() => void sign()}>Sign</button>
+            <button className="btn btn-sm" disabled={busy} onClick={drop}>Cancel</button>
           </div>
         </div>
       )}
@@ -406,7 +448,7 @@ function LinkedManager({ holder, busy, run, onLink }: {
 
 // ---- the controls: On, Off, Stop, End all, and the chat ------------------------------------------------------------
 
-function Controls({ c, busy, run, onOpenSession }: { c: ControllerSettings; busy: boolean; run: Run; onOpenSession?: (id: string) => void }) {
+export function Controls({ c, busy, run, onOpenSession }: { c: ControllerSettings; busy: boolean; run: Run; onOpenSession?: (id: string) => void }) {
   // risk point 7 opens over On as the owner comes to it — on hover or focus (before the press), and on the press itself
   // so a touch tap, which fires neither, still opens it (AgentTask's boundPress pattern). Keyed so it opens each time; it
   // holds nothing, and On works whether or not it is open. Reset to 0 once the controller is on, so that turning it off
@@ -498,7 +540,7 @@ function SettingsNote({ caps }: { caps: Capabilities }) {
   );
 }
 
-function Settings({ c, caps, busy, run }: { c: ControllerSettings; caps: Capabilities; busy: boolean; run: Run }) {
+export function Settings({ c, caps, busy, run }: { c: ControllerSettings; caps: Capabilities; busy: boolean; run: Run }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="rounded-md border border-line">
@@ -576,6 +618,12 @@ function AccountPicker({ account, busy, run }: { account: string | null; busy: b
           <option value={SIGN_IN_ANOTHER}>{"Sign in another account\u2026"}</option>
         </select>
       </label>
+      {/* a change of the Manager's account to another of the person's accounts, with its notice in sight: the
+          relay's (risk point 2's cut, the design's line for a second Claude Code account), its text behind its
+          i. Shown where there is such a change to make: the Manager has an account, and another is offered */}
+      {account !== null && options.some((a) => a.account !== account) && (
+        <RiskCut point={2} names={["several"]} plain />
+      )}
       {/* the notes sit outside the label, so the field's name is "Account" and not the notes too */}
       {/* the "no longer confirmed" warning waits for the confirmed accounts to be read: while that read is loading or has
           failed (accounts === null) the account is not yet known to be missing, so the warning holds rather than flash */}
@@ -714,22 +762,24 @@ function WaitForGo({ confirm, busy, run }: { confirm: boolean; busy: boolean; ru
 // the server's per-request character cap (a request is text of at most 4000 characters); its 8,192
 // packet-byte cap is a second, server-side limit over the escaped bytes the controller is given, which the client
 // cannot cheaply replicate, so it is left to the server and shown as a refusal with the text kept
-const REQUEST_CHARS = 4000;
+export const REQUEST_CHARS = 4000;
 
-type CheckDraft = { repo: string; name: string; command: string };
+export type CheckDraft = { repo: string; name: string; command: string };
 
-function Goals({ view, busy, run }: { view: ControllerView; busy: boolean; run: Run }) {
-  const [text, setText] = useState("");
-  const [checks, setChecks] = useState<CheckDraft[]>([]);
-  const [paths, setPaths] = useState<Record<string, string>>({});
-  // while a linked session holds the role, each goal is the owner's signed instruction to it: reviewed,
-  // then signed with a passkey, the prompt first, nothing awaited before it
-  const holder = view.holder?.live ? view.holder : null;
-  // a hold kept that ended: no goal is sent, signed or not, until the owner acts on it
-  const ended = view.holder && !view.holder.live ? view.holder : null;
+/** The words of a signed goal's review, whole: what the signature covers, which is never cut. */
+export function goalReviewWords(holder: Holder, hardwareKey: boolean): string {
+  return `You are sending the linked session ${holder.name ?? "that holds the role"} this goal, word for word, ` +
+    `as your own instruction to it. Sign with your ${hardwareKey ? "hardware key" : "passkey"} to send it.`;
+}
+
+/** A goal to a linked session that holds the Manager's role, in the one place that signs it: `review` prepares the
+ *  owner's instruction over the goal's words (in normal form C, for a day within the hold's own end), `signAndSend`
+ *  signs it with a passkey and sends it, then calls `sent`. The panel's goal box and the path's conversation both use
+ *  it, so the page has one caller that signs a goal. */
+export function useSignedGoal(run: Run, holder: Holder | null, sent: () => void) {
   const [prepared, setPrepared] = useState<{ p: Prepared; at: number } | null>(null);
   const [signError, setSignError] = useState<string | null>(null);
-  const review = async () => {
+  const review = async (text: string) => {
     if (!holder || !text.trim()) return;
     setSignError(null);
     const left = holder.until ? holder.until - Math.floor(Date.now() / 1000) : GOAL_LIFE;
@@ -750,9 +800,22 @@ function Goals({ view, busy, run }: { view: ControllerView; busy: boolean; run: 
     }
     const p = prepared.p;
     void run(async () => { await ControllerApi.postSignedGoal(await signPrepared(p)); }).then((ok) => {
-      if (ok) { setText(""); setPrepared(null); }
+      if (ok) { setPrepared(null); sent(); }
     });
   };
+  return { prepared, signError, review, signAndSend, drop: () => setPrepared(null) };
+}
+
+function Goals({ view, busy, run }: { view: ControllerView; busy: boolean; run: Run }) {
+  const [text, setText] = useState("");
+  const [checks, setChecks] = useState<CheckDraft[]>([]);
+  const [paths, setPaths] = useState<Record<string, string>>({});
+  // while a linked session holds the role, each goal is the owner's signed instruction to it: reviewed,
+  // then signed with a passkey, the prompt first, nothing awaited before it
+  const holder = view.holder?.live ? view.holder : null;
+  // a hold kept that ended: no goal is sent, signed or not, until the owner acts on it
+  const ended = view.holder && !view.holder.live ? view.holder : null;
+  const { prepared, signError, review, signAndSend, drop } = useSignedGoal(run, holder, () => setText(""));
   // a check's words go as the owner wrote them (the route refuses what is not of its form, in its own words); a row
   // left wholly empty is not sent, and protected paths go one a line for a repository a check names
   const send = () => {
@@ -772,7 +835,7 @@ function Goals({ view, busy, run }: { view: ControllerView; busy: boolean; run: 
       <h4 className="text-[12px] font-semibold">Goals</h4>
       <div className="space-y-1">
         <textarea className="input input-sm min-h-[56px] w-full" aria-label="A goal for the Manager" placeholder={"Tell the Manager a goal\u2026"} value={text} disabled={busy}
-          onChange={(e) => { setText(e.target.value); setPrepared(null); }} />
+          onChange={(e) => { setText(e.target.value); drop(); }} />
         {ended ? <p className="text-[11.5px] text-wait">{HOLD_ENDED_GOAL_WORDS}</p>
           : holder ? <p className="text-[11px] text-faint">{SIGNED_GOAL_WORDS}</p>
           : <ChecksForm checks={checks} setChecks={setChecks} paths={paths} setPaths={setPaths} busy={busy} />}
@@ -782,9 +845,9 @@ function Goals({ view, busy, run }: { view: ControllerView; busy: boolean; run: 
               <Send size={12} /> Send
             </button>
           )}
-          {holder && !prepared && (
+          {holder && !prepared && signsHere() && (
             <button className="btn btn-sm" disabled={busy || !text.trim() || chars > REQUEST_CHARS}
-              onClick={() => void review()}>
+              onClick={() => void review(text)}>
               <Send size={12} /> Review
             </button>
           )}
@@ -792,17 +855,14 @@ function Goals({ view, busy, run }: { view: ControllerView; busy: boolean; run: 
         </div>
         {holder && prepared && (
           <div className="space-y-1 rounded border border-line px-2 py-1.5" role="group" aria-label="Sign the goal">
-            <p className="text-[12px]">
-              {`You are sending the linked session ${holder.name ?? "that holds the role"} this goal, word for word, ` +
-                "as your own instruction to it. Sign with your " +
-                `${prepared.p.allow.length ? "hardware key" : "passkey"} to send it.`}
-            </p>
+            <p className="text-[12px]">{goalReviewWords(holder, prepared.p.allow.length > 0)}</p>
             <div className="flex gap-2">
               <button className="btn btn-sm" disabled={busy} onClick={signAndSend}>Sign and send</button>
-              <button className="btn btn-sm" disabled={busy} onClick={() => setPrepared(null)}>Cancel</button>
+              <button className="btn btn-sm" disabled={busy} onClick={drop}>Cancel</button>
             </div>
           </div>
         )}
+        {holder && !signsHere() && <p className="text-[11.5px] text-wait">{GOAL_SIGNED_ELSEWHERE()}</p>}
         {signError && <p role="alert" className="text-[11.5px] text-fail">{signError}</p>}
       </div>
       {view.requests.length === 0 && <p className="text-[11.5px] text-muted">No goals yet.</p>}
@@ -819,11 +879,15 @@ function Goals({ view, busy, run }: { view: ControllerView; busy: boolean; run: 
  *  from the workspace's, a name and a command, and the protected paths of each repository a check names, one a line;
  *  what a check is and the words on protected paths beside them. The workspace's repositories are read when the owner
  *  opens it. */
-function ChecksForm({ checks, setChecks, paths, setPaths, busy }: {
+export function ChecksForm({ checks, setChecks, paths, setPaths, busy, label = "Checks (optional)", opened = false,
+  brief = false }: {
   checks: CheckDraft[]; setChecks: (c: CheckDraft[]) => void; paths: Record<string, string>;
   setPaths: (p: Record<string, string>) => void; busy: boolean;
+  /** its head's words, whether it stands open from the first, and whether what a check is stands as one short line
+   *  and its i (a topic's press attaching checks in the Manager's conversation, ManagerTalk) */
+  label?: string; opened?: boolean; brief?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(opened);
   const [repos, setRepos] = useState<string[] | null>(null);
   useEffect(() => {
     if (!open || repos !== null) return;
@@ -838,13 +902,17 @@ function ChecksForm({ checks, setChecks, paths, setPaths, busy }: {
     <div className="rounded-md border border-line">
       <button className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        <span className="text-[12px] font-medium">Checks (optional)</span>
+        <span className="text-[12px] font-medium">{label}</span>
         {checks.length > 0 && <span className="ml-auto text-[11px] text-muted">{checks.length} {checks.length === 1 ? "check" : "checks"}</span>}
       </button>
       {open && (
         <div className="space-y-2 border-t border-line px-2.5 py-2" aria-label="The goal's checks">
-          <p className="text-[10.5px] text-faint">{CHECKS_NOTICE}</p>
-          <ProtectedNote />
+          {brief ? <ChecksBrief /> : (
+            <>
+              <p className="text-[10.5px] text-faint">{CHECKS_NOTICE}</p>
+              <ProtectedNote />
+            </>
+          )}
           {checks.map((c, i) => (
             <div key={i} className="space-y-1 rounded border border-line px-2 py-1.5" aria-label={`Check ${i + 1}`}>
               <div className="flex items-center gap-2">
@@ -963,7 +1031,7 @@ function SubGoals({ view, busy, run }: { view: ControllerView; busy: boolean; ru
   );
 }
 
-const ACTIVITY_WORDS: Record<string, string> = {
+export const ACTIVITY_WORDS: Record<string, string> = {
   held: "Held", waiting: "Waiting", running: "Running", "waiting for a reset": "Waiting for a reset", idle: "Idle",
   planned: "Planned", open: "Open", done: "Done", stopped: "Stopped",
 };
@@ -1033,7 +1101,7 @@ const WAITS_WORDS: Record<string, string> = {
   cap: "a place in the cap", sessions: "a place among the workspace's sessions", place: "a place for its attempt's chat",
   pace: "the pacing to allow a start", budget: "the day's attempts to fall below their most",
 };
-const FOR_OWNER_WORDS: Record<string, string> = {
+export const FOR_OWNER_WORDS: Record<string, string> = {
   done: "Its last attempt ended done: Resume it to go on.", asked: "Its last attempt needs you: read its note, then Resume it.",
   failures: "Three attempts in a row failed or were cut short: Resume it once you have looked.",
   packet: "Its packet could not be built: why is said on the app's standard error, not on this page. Resume it once that is put right.",
@@ -1044,7 +1112,10 @@ const FOR_OWNER_WORDS: Record<string, string> = {
 export const RESUME_WORDS = "Its manager is never given its note: write your words so that they say all they mean on their own.";
 const PLACE_WORDS = "A place freed wakes no manager: stop a task you are done with, or raise the cap, then Resume it.";
 
-function ManagerBlock({ r, m, busy, run }: { r: Requirement; m: Manager; busy: boolean; run: Run }) {
+/** `bare`: drawn inside a card of its own (Approvals, the one list), with no box around it. */
+export function ManagerBlock({ r, m, busy, run, bare }: {
+  r: Requirement; m: Manager; busy: boolean; run: Run; bare?: boolean;
+}) {
   const [words, setWords] = useState("");
   const [attempts, setAttempts] = useState<Attempt[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1056,7 +1127,8 @@ function ManagerBlock({ r, m, busy, run }: { r: Requirement; m: Manager; busy: b
     try { setAttempts(await ControllerApi.attempts(r.id)); } catch (e) { if (!aborted(e)) setError(errorWords(e)); }
   };
   return (
-    <div className="mt-1.5 space-y-1 rounded border border-line px-2 py-1.5 text-[11px]" aria-label="Its manager">
+    <div className={`space-y-1 text-[11px] ${bare ? "" : "mt-1.5 rounded border border-line px-2 py-1.5"}`}
+      aria-label="Its manager">
       <div className="flex flex-wrap items-center gap-1.5">
         <Bot size={12} aria-hidden />
         <span className="font-medium">Its own manager: {MANAGER_WORDS[m.state]}</span>
@@ -1111,7 +1183,7 @@ function ManagerBlock({ r, m, busy, run }: { r: Requirement; m: Manager; busy: b
   );
 }
 
-const TASK_STATE_WORDS: Record<Task["state"], string> = {
+export const TASK_STATE_WORDS: Record<Task["state"], string> = {
   starting: "Starting", working: "Working", running: "Running", waiting: "Waiting", idle: "Idle", done: "Done",
   failed: "Failed", stopped: "Stopped",
 };
@@ -1160,7 +1232,7 @@ function TaskRow({ t, names = {} }: { t: Task; names?: Record<number, string> })
   );
 }
 
-function outcomeWords(r: CheckResult): string {
+export function outcomeWords(r: CheckResult): string {
   if (r.outcome === "failed") return r.exit != null ? `failed (exit ${r.exit})` : "failed";
   if (r.outcome === "protected") {
     const n = r.protected ?? 0;
@@ -1256,12 +1328,13 @@ function QuestionsAndDecisions({ view, busy, run }: { view: ControllerView; busy
   );
 }
 
-function QuestionRow({ q, busy, run }: { q: Question; busy: boolean; run: Run }) {
+/** `bare`: drawn inside a card of its own (Approvals, the one list), with no box around it. */
+export function QuestionRow({ q, busy, run, bare }: { q: Question; busy: boolean; run: Run; bare?: boolean }) {
   const [text, setText] = useState("");
   const chars = [...text.trim()].length;                                   // count what is sent (trimmed), as the server does
   const answer = () => { if (text.trim()) run(() => ControllerApi.answer(q.id, text.trim())).then((ok) => { if (ok) setText(""); }); };
   return (
-    <li className="rounded-md border border-line px-2.5 py-2">
+    <li className={bare ? "" : "rounded-md border border-line px-2.5 py-2"}>
       <div className="text-[10.5px] text-faint">a model's words (a question)<Cleaned cut={q.cut} removed={q.hidden_removed} /></div>
       <p className="mb-1 whitespace-pre-wrap break-words text-[12px]">{q.text.trim() || "—"}</p>
       {q.state === "answered" ? (
@@ -1363,4 +1436,3 @@ function Log() {
   );
 }
 
-type Run = (fn: () => Promise<unknown>) => Promise<boolean>;

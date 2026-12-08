@@ -84,10 +84,22 @@ class _Agents:
         return self.live
 
 
+class _Controller:
+    """The owner's controller as exit_when_idle sees one: busy() alone."""
+
+    def __init__(self, busy):
+        self._busy = busy
+
+    def busy(self):
+        return self._busy
+
+
 class _Workspace:
-    def __init__(self, ago, live=0):
+    def __init__(self, ago, live=0, controller=None):
         self.last_activity = time.monotonic() - ago
         self.agents = _Agents(live)
+        if controller is not None:
+            self.controller = controller
 
     def touch(self):
         self.last_activity = time.monotonic()
@@ -115,6 +127,27 @@ def test_an_agent_s_live_run_is_activity_though_it_writes_nothing():
 
     async def watch_briefly():
         task = asyncio.ensure_future(exit_when_idle(server, waiting, idle=5, check=0.01))
+        await asyncio.sleep(0.2)
+        assert not task.done()
+        task.cancel()
+
+    asyncio.run(watch_briefly())
+    assert server.should_exit is False
+
+
+def test_a_chat_past_its_limit_stops_holding_the_machine_up_and_the_agent_exits():
+    # section 4.348: the controller's chat is the last input of busy() that had no bound. Past the limit busy() is
+    # False, and nothing else being live, the agent exits after its idle time as it does after an agent's run.
+    server, past = _Server(), _Workspace(ago=10, live=0, controller=_Controller(busy=False))
+    asyncio.run(asyncio.wait_for(exit_when_idle(server, past, idle=5, check=0.01), 5))
+    assert server.should_exit is True
+
+
+def test_a_chat_within_its_limit_still_keeps_the_machine_up():
+    server, within = _Server(), _Workspace(ago=10, live=0, controller=_Controller(busy=True))
+
+    async def watch_briefly():
+        task = asyncio.ensure_future(exit_when_idle(server, within, idle=5, check=0.01))
         await asyncio.sleep(0.2)
         assert not task.done()
         task.cancel()

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sessionState, toSession } from "./store";
-import { fold } from "./components/ChatPane";
+import { fold, askDecision } from "./components/ChatPane";
+import type { Item } from "./components/ChatPane";
 import { MAX_TASK, taskFromIssue } from "./components/NewSession";
 import { blocker } from "./components/PullRequest";
 import type { Issue, PullRequest } from "./api";
@@ -49,6 +50,40 @@ describe("a chat's log, folded", () => {
     expect(items[1]).toMatchObject({ text: "a\n\nb" });
     expect(items[2]).toMatchObject({ end: { error: false, summary: "ok" } });
     expect(items[3]).toMatchObject({ decision: "deny", forSession: true });
+  });
+
+  // 4.349: an ask whose chat's process ended without an answer. The chat answers it itself (chat.py, ENDED), and
+  // the word it uses is "stop" rather than a new one because a page built before this - the phone - labels any
+  // decision it does not know "Allowed once": a tool nobody allowed, and that never ran, would have been shown as
+  // allowed. The `ended` field is what a page built since reads to say what actually happened.
+  it("an ask its chat ended is decided, keeps the tool row it belongs to, and says it was not answered", () => {
+    const items = fold([
+      { seq: 1, kind: "tool", id: "t1", name: "Bash", summary: "rm -rf build" },
+      { seq: 2, kind: "ask", id: "t1", name: "Bash", summary: "rm -rf build", for_session: false },
+      { seq: 3, kind: "answered", id: "t1", decision: "stop", ended: true },
+    ]);
+    // the production shape: a permission ask carries the tool call's own id, so it folds into that row
+    expect(items.map((i) => i.type)).toEqual(["tool"]);
+    const ask = (items[0] as Extract<Item, { type: "tool" }>).ask!;
+    expect(ask).toMatchObject({ decision: "stop", ended: true });
+    expect(askDecision(ask)).toBe("Ended unanswered");
+    // the control: without that answer the same card has no decision, which is what the card draws its buttons
+    // from (AskCard renders them under `!it.decision`)
+    const open = fold([
+      { seq: 1, kind: "tool", id: "t1", name: "Bash", summary: "rm -rf build" },
+      { seq: 2, kind: "ask", id: "t1", name: "Bash", summary: "rm -rf build", for_session: false },
+    ]);
+    expect((open[0] as Extract<Item, { type: "tool" }>).ask).not.toHaveProperty("decision");
+  });
+
+  it("the word is one an older page reads correctly, which is why it is not a new word", () => {
+    // what this page does with the decision as it is written
+    expect(askDecision({ decision: "stop", ended: true })).toBe("Ended unanswered");
+    // what ANY page does with a decision it does not know, this one included: the reason a new word was refused
+    expect(askDecision({ decision: "ended" })).toBe("Allowed once");
+    expect(askDecision({ decision: "stop" })).toBe("Denied");
+    expect(askDecision({ decision: "deny" })).toBe("Denied");
+    expect(askDecision({ decision: "allow_session" })).toBe("Allowed for this session");
   });
 });
 

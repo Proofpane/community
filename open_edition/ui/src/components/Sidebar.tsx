@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Cloud, EyeOff, FolderGit2, HardDrive, Laptop, Layers, Lock, Network, PanelLeftClose, Plus, Settings, Unlink, X } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, Cloud, EyeOff, FolderGit2, HardDrive, Laptop, Layers, Lock, Network, PanelLeftClose, Plus, Settings, Unlink, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { HistorySession } from "../api";
 import type { Session, SessionState } from "../types";
@@ -80,6 +80,14 @@ export function Sidebar(props: {
    *  says it is what the main panel shows now. */
   onControl?: () => void;
   control?: boolean;
+  /** The Manager's home: the main panel with no session open, where the app opens (its path's steps, then its
+   *  conversation); `manager` while it shows. */
+  onManager?: () => void;
+  manager?: boolean;
+  /** whether a Manager is set: its button's words say what it opens */
+  managerSet?: boolean;
+  /** whether the Manager's view is read (set or not): where it is not, the button says that, never "set it up" */
+  managerRead?: boolean;
 }) {
   const workspace = props.workspace ?? true;
   const shownMachine = useShownRows(props.machine ?? NO_MACHINE);
@@ -153,6 +161,15 @@ export function Sidebar(props: {
           </button>
         )}
         <span className="label flex-1">Sessions</span>
+        {props.onManager && (
+          <button className={`icon-btn touch-target flex-none ${props.manager ? "text-accent" : ""}`} onClick={props.onManager}
+            aria-pressed={!!props.manager} aria-label="The Manager"
+            title={props.managerRead === false ? "The Manager: not read just now"
+              : props.managerSet ? "The Manager: its conversation, and one line for each lane"
+                : "The Manager: set it up"}>
+            <Bot size={14} />
+          </button>
+        )}
         {props.onControl && (
           <button className={`icon-btn touch-target flex-none ${props.control ? "text-accent" : ""}`} onClick={props.onControl}
             aria-pressed={!!props.control} aria-label="Control view" title="Control view: every session and its agents, on a map">

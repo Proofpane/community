@@ -15,6 +15,7 @@ import pytest
 
 from proofpane_workspace import shapes
 from proofpane_workspace import skill_improve as si
+from proofpane_workspace import controller as ctl
 
 # these tests are of the wait for the app's word itself (conftest.the_apps_word)
 WAITS_FOR_THE_APP = True
@@ -387,6 +388,14 @@ def test_the_wait_holds_no_thread_and_the_word_reaches_it_from_a_thread(made):
         return await asyncio.gather(*waits)
 
     assert all(asyncio.run(run()))
+
+
+
+def barred_path(why):
+    """The path a refusal of the skill bar's gives the Manager: in its own field after fixed words, never inside them
+    (controller._bar_words)."""
+    assert why.startswith(ctl.BAR_BARRED + " "), why
+    return json.loads(why[len(ctl.BAR_BARRED) + 1:])["path"]["text"]
 
 
 # ---- the check -------------------------------------------------------------------------------------------------------
@@ -2197,7 +2206,7 @@ def test_a_controllers_start_from_a_base_holding_a_proposal_is_refused_and_recor
     record_it(w.skill_improve, "demo", proposal(blob_id(PROPOSED), [c], base))
     req = plan(w, m)
     why = refused(w.controller.start_task, {"requirement": req, "repo": "demo", "task": "Edit it.", "base": "proposal"})
-    assert why.startswith("a proposed change to")
+    assert barred_path(why) == PATH        # in its own field, never in the words (controller._bar_words)
     assert w.controller.record["tasks"] == {} and w.sessions() == []
     assert w.skill_improve.proposals.refused[-1]["kind"] == "controller"
     # from main, which does not hold it, the start runs
@@ -2218,7 +2227,7 @@ def test_a_controllers_start_whose_checkout_hook_writes_a_proposals_text_is_unma
         fh.write(f"#!/bin/sh\ncp {text} {PATH}\n")
     os.chmod(hook, 0o755)
     why = refused(w.controller.start_task, {"requirement": plan(w, m), "repo": "demo", "task": "Edit it."})
-    assert why.startswith("a proposed change to")
+    assert barred_path(why) == PATH        # in its own field, never in the words (controller._bar_words)
     assert w.controller.record["tasks"] == {} and w.sessions() == []
     assert git("worktree", "list", "--porcelain", cwd=repo).count("worktree ") == 1
 
@@ -2248,7 +2257,7 @@ def test_a_continue_whose_worktree_holds_a_proposals_text_is_refused_and_the_tas
     record_it(w.skill_improve, "demo", proposal(blob_id(PROPOSED), [], base))
     write(w._work(got["session"]), PATH, PROPOSED)
     why = refused(w.controller.continue_task, {"task": got["task"]})
-    assert why.startswith("a proposed change to")
+    assert barred_path(why) == PATH        # in its own field, never in the words (controller._bar_words)
     assert t["state"] == "waiting" and _Term.seen[-1].running is False
     assert w.skill_improve.proposals.refused[-1]["kind"] == "continue"
 
@@ -3238,7 +3247,7 @@ def test_a_controllers_start_from_a_base_reaching_a_proposals_commit_is_refused_
     record_it(w.skill_improve, "demo", proposal(blob_id(PROPOSED), [c], base, fresh=fresh))
     why = refused(w.controller.start_task, {"requirement": plan(w, m), "repo": "demo", "task": "Edit it.",
                                             "base": "proposal"})
-    assert why.startswith("a proposed change to")
+    assert barred_path(why) == PATH        # in its own field, never in the words (controller._bar_words)
     assert w.controller.record["tasks"] == {} and w.sessions() == []
     assert git("worktree", "list", "--porcelain", cwd=repo).count("worktree ") == 1
 
@@ -3257,7 +3266,7 @@ def test_a_continue_whose_worktrees_head_reaches_a_proposals_commit_is_refused_b
         assert fh.read() == (CURRENT if how == "changed_back" else PROPOSED)
     record_it(w.skill_improve, "demo", proposal(blob_id(PROPOSED), [c], base, fresh=fresh))
     why = refused(w.controller.continue_task, {"task": got["task"]})
-    assert why.startswith("a proposed change to")
+    assert barred_path(why) == PATH        # in its own field, never in the words (controller._bar_words)
     assert t["state"] == "waiting" and _Term.seen[-1].running is False
     assert w.skill_improve.proposals.refused[-1]["kind"] == "continue"
 
@@ -4550,3 +4559,15 @@ def test_a_runs_own_worktree_so_filled_is_refused_with_no_kept_worktrees_way_out
         assert not w.http.get("/skill-improve/record").json()["refused"][-1]["why"].endswith(si.KEPT_WAY_OUT)
     finally:
         w.stop()
+
+
+def test_a_refusal_carries_its_path_and_proposal_for_the_manager_beside_its_words(made):
+    """The bar's refusal marked at its source (skill_improve.Refusal), so that the Manager is given the path a
+    session's proposal chose only in its own field (controller._bar_words); its words are those of before."""
+    ws, improve, repo, base = made
+    improve.proposals.take_word(0)
+    c = proposal_commit(repo, base)
+    record_it(improve, "demo", proposal(blob_id(PROPOSED), [c], base))
+    why = improve.check_start("demo", c)
+    assert why == si.BARRED.format(path=PATH, id="a" * 12)
+    assert (why.kind, why.path, why.proposal) == ("barred", PATH, "a" * 12)

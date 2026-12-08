@@ -32,6 +32,13 @@ export interface ShellState {
   claude: { installed: boolean; signed_in: boolean | null };
   /** Claude Code's and Codex's accounts in the workspace, as its route gives them; null: no answer (no route) */
   accounts: AccountsView | null;
+  /** the Manager's view as its route gives it (controller.ts), not set up unless a case sets it up; null: the
+   *  routes answer this account nothing (no workspace and no linked session), and the summary stamps none */
+  manager: Record<string, unknown> | null;
+  /** a server from before the Manager: its summary stamps no view of it, and its route answers "Not Found" */
+  managerOld?: boolean;
+  /** the Manager's view cannot be read just now: its route answers 503, its stamp as ever */
+  managerDown?: boolean;
 }
 
 export const OWNER = { id: "u1", email: "owner@example.test", admin: true, can_sign_in_again: true };
@@ -54,7 +61,10 @@ export function shellServer(over: Partial<ShellState> = {}) {
     repos: [], sessions: [], approvals: [], proposals: [], asks: [],
     links: { links: [], questions: [], public_url: "https://pp.example", asks: [] },
     history: [], agentsWaiting: 0, summary: true, down: false, gateway: null, map: { at: 1_790_000_000, sessions: [] },
-    sessionMaps: {}, proofpane: null, claude: { installed: true, signed_in: true }, accounts: null, ...over,
+    sessionMaps: {}, proofpane: null, claude: { installed: true, signed_in: true }, accounts: null,
+    manager: { controller: null, requests: [], requirements: [], other_sessions: [], questions: [], decisions: [],
+      holder: null },
+    ...over,
   };
   const calls: string[] = [];
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -74,6 +84,7 @@ export function shellServer(over: Partial<ShellState> = {}) {
       asks: runs() ? JSON.stringify(state.asks) : null,
       links: JSON.stringify(state.links),
       history: JSON.stringify(state.history),
+      ...(state.managerOld ? {} : { manager: state.manager ? JSON.stringify(state.manager) : null }),
     },
   });
   const routes: Record<string, () => Response> = {
@@ -98,7 +109,14 @@ export function shellServer(over: Partial<ShellState> = {}) {
     "GET /api/ade/agents": () => json({ groups: [], waiting: Array.from({ length: state.agentsWaiting }, (_, i) => ({ run_id: `r${i}` })), live: 0 }),
     // the controller panel rides the control view: a controller not set up is quiet (SetUp, no alert), its one
     // region drawn, and the account picker there reads the owner's confirmed accounts
-    "GET /api/ade/controller": () => json({ controller: null, requests: [], requirements: [], other_sessions: [], questions: [], decisions: [] }),
+    "GET /api/ade/controller": () => (state.managerDown ? json({ detail: "The app is busy." }, 503)
+      : state.managerOld ? json({ detail: "Not Found" }, 404)
+      : state.manager ? json(state.manager)
+      : json({ detail: "This deployment does not offer a workspace to this account." }, 404)),
+    // the person's talk to the Manager, which its conversation reads itself (talkRead.ts): none, in these cases
+    "GET /api/ade/controller/talk": () => json({ talk: [], more: false }),
+    // and the checks the page keeps for each repository, beside its switches (ManagerChecks.tsx): none
+    "GET /api/ade/controller/checks": () => json({ repos: [], most: 10, bytes_most: 4096 }),
     "GET /api/ade/agents/accounts": () => json({ accounts: [] }),
   };
   const fetchStub = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {

@@ -1799,6 +1799,57 @@ CREATE UNIQUE INDEX IF NOT EXISTS ade_controller_attempts_n ON ade_controller_at
 -- the attempts not ended, and those queued in the last day (ATTEMPTS_A_DAY), read without the owner's others
 CREATE INDEX IF NOT EXISTS ade_controller_attempts_state ON ade_controller_attempts (user_id, state);
 CREATE INDEX IF NOT EXISTS ade_controller_attempts_queued ON ade_controller_attempts (user_id, queued_at);
+-- the owner's talk to the Manager: each message he types in the conversation, kept word for word and numbered, until
+-- he removes it (its words go, its number and digest stay) or the account is deleted; held_at, when the workspace said
+-- it holds it; removal_held_at, when it said it let a removed one go (ade/controller.py, add_talk)
+CREATE TABLE IF NOT EXISTS ade_controller_talk (
+    user_id TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    removed_at INTEGER,
+    held_at INTEGER,
+    removal_held_at INTEGER,
+    PRIMARY KEY (user_id, n)
+);
+-- the last failure of the round that sends the owner's talk to the workspace, kept until a round is answered: its
+-- words, when, and whether the workspace has no talk route, an image from before talk (ade/controller.py, _talk_round)
+CREATE TABLE IF NOT EXISTS ade_controller_talk_rounds (
+    user_id TEXT PRIMARY KEY,
+    error TEXT NOT NULL,
+    error_at INTEGER NOT NULL,
+    no_route INTEGER NOT NULL DEFAULT 0
+);
+-- a request the Manager filed from talk (kind topic), or that the owner's press made of words another session reported
+-- (kind pressed): the talk it was made of, the topic it supersedes and the talk it overrules, whether the owner's press
+-- touched it, the checks his press attached, the numbers of its commands that came from his page, and a pressed one's
+-- note (ade/controller.py, _take_topic)
+CREATE TABLE IF NOT EXISTS ade_controller_topics (
+    user_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    talk TEXT NOT NULL DEFAULT '[]',
+    supersedes TEXT,
+    overrules TEXT NOT NULL DEFAULT '[]',
+    by_press INTEGER NOT NULL DEFAULT 0,
+    attached TEXT,
+    page TEXT NOT NULL DEFAULT '[]',
+    source INTEGER,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, request_id)
+);
+-- the checks and protected paths the owner keeps on his page for each repository, which every topic filed after
+-- carries (ade/controller.py, set_repo_checks)
+CREATE TABLE IF NOT EXISTS ade_controller_repo_checks (
+    user_id TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    commands TEXT NOT NULL,
+    protected TEXT NOT NULL DEFAULT '[]',
+    at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, repo)
+);
 """
 
 

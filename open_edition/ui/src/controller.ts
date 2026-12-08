@@ -10,10 +10,14 @@ import type { HoldSettings, Signed } from "./passkey";
 export type ControllerState = "off" | "on" | "stopped";
 
 /** The controller's settings and the state of what reached the workspace, from GET/PUT "" and the on/off/stop/end-all
- *  routes' View.controller. The error fields are the app's own words. */
+ *  routes' View.controller. The error fields are the app's own words. What the app serves beside these and no part
+ *  of the page draws (the times of a state's change, of a sync and of a packet, a packet's digest, the count of End
+ *  all, the account's room) is not taken: the summary's stamp of this view leaves each of them out, since it would
+ *  move the stamp with nothing drawn (ade/summary.py, UNDRAWN). A part of the page that comes to draw one declares
+ *  it here and parses it below, and the app's case then says to take it out of UNDRAWN
+ *  (tests/test_ade_summary.py). */
 export interface ControllerSettings {
   state: ControllerState;
-  state_at: number | null;
   account: string | null;
   account_confirmed: boolean;
   cap: number;
@@ -24,17 +28,12 @@ export interface ControllerSettings {
   confirm_plans: boolean;
   session: string | null;
   open_sessions: number;
-  end_all: number;
   version: number;
   mirrored_version: number | null;
-  packet_at: number | null;
-  packet_digest: string | null;
   packet_error: string | null;
   packet_error_at: number | null;
   refused: number;
   refused_at: number | null;
-  read_at: number | null;
-  read_behind_at: number | null;
   read_error: string | null;
   read_error_at: number | null;
   mirror_error: string | null;
@@ -104,6 +103,59 @@ export interface Request {
   requirements: string[];
   checks: { commands: Check[]; protected: Protected[] } | null;
   unchosen: number[];
+  /** A topic the Manager filed from the owner's talk, or a goal his press made of words another session reported;
+   *  null for a goal from the goal box. `by_press`: the owner's press touched it, so it is his alone to withdraw. */
+  /** `source`: for a goal his press made, the note it was made of (the page withholds a second press of it) */
+  topic?: { kind: string; by_press: boolean; source?: number | null } | null;
+}
+
+/** A message of the owner's talk to the Manager, newest first as the app lists it: `text` null once he removed it;
+ *  `spoiled` where its words no longer give its digest (held for his press, which removes it); `topics` the numbers
+ *  of the requests the Manager filed from it. */
+export interface Talk {
+  n: number;
+  at: number;
+  text: string | null;
+  removed_at: number | null;
+  held: boolean;
+  spoiled: boolean;
+  topics: number[];
+}
+
+/** The checks and protected paths the owner's page keeps for one repository, which every topic filed after carries. */
+export interface RepoChecks {
+  repo: string;
+  checks: { name: string; command: string }[];
+  protected: string[];
+  at: number;
+  /** what the app keeps for it cannot be read: shown so, never as none, until it is saved again */
+  spoiled: boolean;
+}
+
+function talkOf(raw: unknown): Talk {
+  const r = fields(raw);
+  return {
+    n: num(r.n), at: num(r.at), text: typeof r.text === "string" ? r.text : null, removed_at: count(r.removed_at),
+    held: r.held === true, spoiled: r.spoiled === true, topics: numbers(r.topics),
+  };
+}
+
+/** The last talk round's failure while no round since was answered: its words, when, and whether the workspace has
+ *  no talk route (an image from before talk, until its next start); null where talk reaches it. */
+export interface TalkDelivery { error: string; at: number; no_route: boolean }
+
+function deliveryOf(raw: unknown): TalkDelivery | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = fields(raw);
+  return { error: str(r.error), at: num(r.at), no_route: r.no_route === true };
+}
+
+function repoChecksOf(raw: unknown): RepoChecks {
+  const r = fields(raw);
+  return {
+    repo: str(r.repo), at: num(r.at), protected: strings(r.protected), spoiled: r.spoiled === true,
+    checks: list(r.checks).map((c) => { const f = fields(c); return { name: str(f.name), command: str(f.command) }; }),
+  };
 }
 
 /** A sub-goal (a requirement). `words` and `acceptance` are the owner's; `title` is the controller's, a model's. */
@@ -296,7 +348,6 @@ function settingsOf(raw: unknown): ControllerSettings | null {
   const state = s.state === "on" || s.state === "stopped" ? s.state : "off";
   return {
     state,
-    state_at: count(s.state_at),
     account: text(s.account),
     account_confirmed: bool(s.account_confirmed),
     cap: num(s.cap),
@@ -307,17 +358,12 @@ function settingsOf(raw: unknown): ControllerSettings | null {
     confirm_plans: bool(s.confirm_plans),
     session: text(s.session),
     open_sessions: num(s.open_sessions),
-    end_all: num(s.end_all),
     version: num(s.version),
     mirrored_version: count(s.mirrored_version),
-    packet_at: count(s.packet_at),
-    packet_digest: text(s.packet_digest),
     packet_error: text(s.packet_error),
     packet_error_at: count(s.packet_error_at),
     refused: num(s.refused),
     refused_at: count(s.refused_at),
-    read_at: count(s.read_at),
-    read_behind_at: count(s.read_behind_at),
     read_error: text(s.read_error),
     read_error_at: count(s.read_error_at),
     mirror_error: text(s.mirror_error),
@@ -374,6 +420,9 @@ function requestOf(raw: unknown): Request {
     go_at: count(r.go_at), withdrawn_at: count(r.withdrawn_at), requirements: strings(r.requirements),
     checks: checks ? { commands: list(checks.commands).map(checkOf), protected: list(checks.protected).map(protectedOf) } : null,
     unchosen: numbers(r.unchosen),
+    topic: r.topic && typeof r.topic === "object" && !Array.isArray(r.topic)
+      ? { kind: str(fields(r.topic).kind), by_press: fields(r.topic).by_press === true,
+          source: count(fields(r.topic).source) } : null,
   };
 }
 
@@ -573,6 +622,32 @@ export const ControllerApi = {
   // press alone: the view, read every 3 seconds, carries the outcomes and never an output
   checksOutput: (session: string, signal?: AbortSignal) =>
     Api.session(session, signal).then((r) => roundOutputOf(fields(r).checks)),
+  // the owner's talk to the Manager (4.343's design, section 3.2): sent, read newest first, removed
+  // `mark`, the talk's state below the page (talk_of's), kept whole as text to compare; none from an app before it
+  talk: (before: number | null, signal?: AbortSignal): Promise<{ talk: Talk[]; more: boolean; delivery?: TalkDelivery | null; mark?: string }> =>
+    api<unknown>(`${P}/talk${before != null ? `?before=${before}` : ""}`, { signal })
+      .then((r) => ({ talk: list(fields(r).talk).map(talkOf), more: fields(r).more === true,
+        delivery: deliveryOf(fields(r).delivery),
+        mark: fields(r).mark === undefined ? undefined : JSON.stringify(fields(r).mark) })),
+  sendTalk: (textVal: string, signal?: AbortSignal) =>
+    api<unknown>(`${P}/talk`, { method: "POST", body: { text: textVal }, signal }).then(talkOf),
+  removeTalk: (n: number, signal?: AbortSignal) =>
+    api<unknown>(`${P}/talk/${n}/remove`, { method: "POST", signal }).then(talkOf),
+  // the checks the owner's page keeps for each repository, and his presses on a topic and on a note of his words
+  pageChecks: (signal?: AbortSignal) =>
+    api<unknown>(`${P}/checks`, { signal }).then((r) => list(fields(r).repos).map(repoChecksOf)),
+  setPageChecks: (repo: string, checks: { name: string; command: string }[], protectedPaths: string[],
+    signal?: AbortSignal) =>
+    api<unknown>(`${P}/checks`, { method: "PUT", body: { repo, checks, protected: protectedPaths }, signal })
+      .then((r) => list(fields(r).repos).map(repoChecksOf)),
+  attachChecks: (id: string, checks: Omit<Check, "id">[], protectedPaths: Protected[], signal?: AbortSignal) =>
+    api<unknown>(`${P}/requests/${enc(id)}/checks`, {
+      method: "POST", signal, body: { checks, ...(protectedPaths.length ? { protected: protectedPaths } : {}) },
+    }).then(requestOf),
+  press: (seq: number, words: string | null, opened: string | null, signal?: AbortSignal) =>
+    api<unknown>(`${P}/pressed`, {
+      method: "POST", signal, body: { seq, ...(words != null ? { words } : {}), ...(opened != null ? { text: opened } : {}) },
+    }).then(requestOf),
   journal: (before: number | null, limit: number, signal?: AbortSignal) =>
     api<unknown>(`${P}/journal?${before != null ? `before=${before}&` : ""}limit=${limit}`, { signal })
       .then((r) => list(fields(r).events).map(lineOf)),

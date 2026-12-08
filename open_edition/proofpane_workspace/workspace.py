@@ -1959,6 +1959,8 @@ class Workspace:
             version = None
         chat.skills = {} if chat.is_run or self.controller.is_chat(chat.session_id) else settings_made.skills_settings(
             sys.executable, os.path.dirname(os.path.abspath(__file__)), version)
+        # a key given only to a build known to take it, by the same read: none where the version is not known
+        chat.gated = mcp.gated(getattr(chat, "settings_gated", None), version)
         # the approval hook for each of the owner's own chats in a hosted workspace, read at each start:
         # never an agent's run, a replay among them, which keeps its unattended mode, no one being there to approve,
         # and never the controller's chat, which has no built-in tool to hold. Told apart here, where the chat starts,
@@ -3487,7 +3489,7 @@ class Workspace:
                            mcp_plan=run["mcp_plan"] if run else (lambda: self.mcp_plan(session_id)), run=run,
                            own_tools=None if run else (lambda chosen: self.agents.chat_tools(session_id, chosen)))
             if not run and self.controller.is_chat(session_id):
-                # the owner's controller's chat (controller.py): its six tools alone, no built-in tool, no MCP server
+                # the owner's controller's chat (controller.py): its own tools alone, no built-in tool, no MCP server
                 # of a repository's, its compaction and its rate-limit events seen
                 self.controller.configure(c)
             c.before_start = lambda c=c: self._chat_start(c)     # its claude checked where and as the chat runs it

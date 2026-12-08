@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { LinkSessions, ProofpaneStatus } from "./api";
+import { ControllerApi } from "./controller";
+import { readManager, useManager } from "./managerView";
 import { takeSite } from "./proofpaneAudit";
 import { useStore } from "./store";
 import { browser, link, machineSession, shellServer } from "./shellTestkit";
@@ -14,7 +16,8 @@ import { clock } from "./when";
 // the panels the tests open load as they would in the browser (lazy); their code is read once here, before the clock
 // of any test runs, so a busy machine's first read of it does not count against one
 beforeAll(async () => {
-  await Promise.all([import("./components/Channel"), import("./components/CommandPalette"), import("./components/ControlView")]);
+  await Promise.all([import("./components/Channel"), import("./components/CommandPalette"), import("./components/ControlView"),
+    import("./components/path/ManagerHome")]);
 }, 60000);
 
 beforeEach(() => {
@@ -24,6 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.restoreAllMocks();                 // a case's spy on the app's calls is not the next case's
   vi.unstubAllGlobals();
   localStorage.clear();
   document.title = "";
@@ -34,6 +38,11 @@ afterEach(() => {
 const pass = async (ms = 1000) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 const list = () => screen.getByRole("complementary", { name: "Sessions" });
 const main = () => screen.getByRole("main");
+// to the control view, one tap from the Manager's home where the app opens: the list's button
+const toControl = async () => {
+  fireEvent.click(within(list()).getByRole("button", { name: "Control view" }));
+  await pass();
+};
 
 describe("the owner's Mac sessions, whatever the workspace", () => {
   it("are listed beside a stopped workspace, which is a state of the main panel, and Linked sessions is in the title bar", async () => {
@@ -43,6 +52,9 @@ describe("the owner's Mac sessions, whatever the workspace", () => {
     await pass(2000);
     expect(within(list()).getByText("Make sign-in work")).toBeTruthy();
     expect(within(main()).getByRole("heading", { name: "Your workspace is stopped" })).toBeTruthy();
+    // what a stopped workspace keeps is its own words, behind the line's i
+    expect(within(main()).queryByText(/Its repositories and sessions are kept/)).toBeNull();
+    fireEvent.click(within(main()).getByRole("button", { name: "More about your workspace" }));
     expect(within(main()).getByText(/Its repositories and sessions are kept/)).toBeTruthy();
     expect(within(main()).getByRole("button", { name: /Start workspace/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Linked sessions" })).toBeTruthy();
@@ -93,11 +105,14 @@ describe("the owner's Mac sessions, whatever the workspace", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Close Linked sessions" }));
       expect(screen.queryByRole("dialog", { name: "Linked sessions" })).toBeNull();
     };
-    await linking(within(main()).getByRole("button", { name: "Link your Mac" }));          // the main panel's
+    // the main panel is the Manager's home, which offers no linking of its own while the workspace is stopped
+    expect(within(main()).queryByRole("button", { name: "Link your Mac" })).toBeNull();
     await linking(within(list()).getByRole("button", { name: "Link your Mac" }));          // the list's
-    // Get started's, with the workspace running and nothing in it yet
+    // Get started's, in the control view, with the workspace running and nothing in it yet
     server.state.ws = { ...server.state.ws, running: true, made: true };
     await pass(6000);
+    await toControl();
+    await pass(3000);
     const step = within(main()).getAllByRole("listitem").find((li) => li.textContent?.includes("Link your Mac"))!;
     await linking(within(step).getByRole("button", { name: "Link" }));
     // the title bar's opens it on its list
@@ -112,6 +127,7 @@ describe("the owner's Mac sessions, whatever the workspace", () => {
     render(<App />);
     await pass(2000);
     // the control view, with the Manager's panel, comes in as its code is fetched
+    await toControl();
     await vi.waitFor(() => expect(screen.getByRole("region", { name: "The Manager" })).toBeTruthy(), { timeout: 15000 });
     const manager = screen.getByRole("region", { name: "The Manager" });
     fireEvent.click(within(manager).getByRole("button", { name: /Choose a linked session/ }));
@@ -142,7 +158,7 @@ describe("the owner's Mac sessions, whatever the workspace", () => {
     expect(within(list()).queryByText(/once it is linked/)).toBeNull();
     release();
     await pass(1000);
-    expect(screen.getAllByRole("button", { name: "Link your Mac" })).toHaveLength(2);    // the main panel's, the list's
+    expect(screen.getAllByRole("button", { name: "Link your Mac" })).toHaveLength(1);    // the list's
   });
 
   it("are not said to be none before their list is read", async () => {
@@ -218,10 +234,35 @@ describe("the shell's reads", () => {
     expect(server.api(from)).toEqual(Array(12).fill("GET /api/ade/summary"));
   });
 
-  it("read the summary alone with the workspace running too, but for the usage windows once a minute and the control view's map", async () => {
+  it("read the summary with the workspace running too, and beside it only what step 1 asks of the accounts, seldom", async () => {
     browser();
     const server = shellServer({ ws: { enabled: true, allowed: true, provider: "fly", running: true, made: true } });
     render(<App />);
+    await pass(10000);
+    const from = server.calls.length;
+    await pass(60000);
+    const asked = server.api(from);
+    expect(asked.filter((c) => c === "GET /api/ade/summary")).toHaveLength(12);
+    // the Manager's home, the main panel with no session open, is step 1 of the path while no Manager is set: it
+    // looks at each account's sign-in once a minute while none signs in, and reads nothing each few seconds: no map,
+    // and the Manager's view only when its stamp moves
+    expect(asked.filter((c) => c === "GET /api/ade/workspace/map")).toEqual([]);
+    expect(asked.filter((c) => c === "GET /api/ade/controller")).toEqual([]);
+    expect(asked.filter((c) => c === "GET /api/ade/workspace/claude")).toEqual([]);
+    // the accounts twice: the step's own look, which carries each account's sign-in and is what its rows draw from,
+    // and the shell's plain one for the usage windows, which carries none
+    expect(asked.filter((c) => c === "GET /api/ade/workspace/accounts")).toHaveLength(2);
+    expect(asked.filter((c) => !["GET /api/ade/summary", "GET /api/ade/workspace/claude",
+      "GET /api/ade/workspace/accounts"].includes(c))).toEqual([]);
+    expect(asked).toHaveLength(14);                           // an idle page's 14, as measured on 2026-10-09
+  });
+
+  it("read the control view's map and the Manager's panel each 3 seconds while the control view shows", async () => {
+    browser();
+    const server = shellServer({ ws: { enabled: true, allowed: true, provider: "fly", running: true, made: true } });
+    render(<App />);
+    await pass(10000);
+    await toControl();
     await pass(10000);
     const from = server.calls.length;
     await pass(60000);
@@ -249,6 +290,82 @@ describe("the shell's reads", () => {
     expect(server.api(from)).toEqual(["GET /api/ade/summary", "GET /api/ade/link/sessions"]);
     expect(document.title).toBe("(1) Proofpane Community");
     expect(screen.getByRole("button", { name: "Linked sessions, 1 needs you" })).toBeTruthy();
+  });
+
+  // the Manager's view is read as a list is (managerView.ts): when the summary's stamp for it moved, never on a
+  // timer of its own; and what it adds to what waits is in the one count
+  it("read the Manager's view again once its stamp moves, and count its open question with what waits", async () => {
+    browser();
+    const server = shellServer();
+    render(<App />);
+    await pass(10000);
+    expect(server.calls.filter((c) => c === "GET /api/ade/controller")).toHaveLength(1);   // once, as the page opened
+    expect(screen.getByRole("button", { name: "Approvals" })).toBeTruthy();
+    server.state.manager = { ...server.state.manager, controller: {
+      state: "on", state_at: 1_790_000_000, account: "default", account_confirmed: true, cap: 4, models: ["opus"],
+      efforts: ["high"], chat_model: "opus", chat_effort: "xhigh", confirm_plans: false, session: null,
+      open_sessions: 0, end_all: 0, version: 1, mirrored_version: 1, packet_at: null, packet_digest: null,
+      packet_error: null, packet_error_at: null, refused: 0, refused_at: null, read_at: null, read_behind_at: null,
+      read_error: null, read_error_at: null, mirror_error: null, mirror_error_at: null,
+    }, questions: [{ id: "q1", requirement: null, text: "Main, or the release branch?", cut: false,
+      hidden_removed: 0, state: "open", asked_at: 1_790_000_100, answered_at: null, decision: null }] };
+    const from = server.calls.length;
+    await pass(5000);
+    // and the conversation's talk, which the view does not carry, read again at the new view (talkRead.ts)
+    expect(server.api(from)).toEqual(["GET /api/ade/summary", "GET /api/ade/controller", "GET /api/ade/controller/talk"]);
+    expect(screen.getByRole("button", { name: "Approvals, 1 waiting" })).toBeTruthy();
+    expect(document.title).toBe("(1) Proofpane Community");
+    // and nothing of it is read again while it stays as it is, its talk neither
+    const idle = server.calls.length;
+    await pass(15000);
+    expect(server.api(idle).filter((c) => c.startsWith("GET /api/ade/controller"))).toEqual([]);
+  });
+
+  it("read the Manager's view again with the next summary where its read failed: a stamp is noted only for an answer", async () => {
+    browser();
+    const server = shellServer({ managerDown: true });
+    render(<App />);
+    await pass(10000);
+    // asked again with each summary: a read that failed is noted as no read of that stamp
+    expect(server.calls.filter((c) => c === "GET /api/ade/controller").length).toBeGreaterThan(1);
+    server.state.managerDown = false;
+    const from = server.calls.length;
+    await pass(5000);
+    expect(server.api(from).filter((c) => c === "GET /api/ade/controller")).toHaveLength(1);
+    const idle = server.calls.length;
+    await pass(15000);
+    expect(server.api(idle).filter((c) => c === "GET /api/ade/controller")).toEqual([]);   // read, noted, and left
+  });
+
+  // 4.345: a read of the view made outside the summary (at an act, at a step's bound) that fails leaves the stamp as
+  // it was noted. The home says the view shown is from before; the summary asks again by itself all the same
+  it("read the Manager's view again with the next summary where a read made outside it failed, its stamp not moved", async () => {
+    browser();
+    const server = shellServer();
+    render(<App />);
+    await pass(10000);                                       // read, and its stamp noted
+    const idle = server.calls.length;
+    await pass(10000);
+    expect(server.api(idle).filter((c) => c === "GET /api/ade/controller")).toEqual([]);   // left, as the stamp stands
+    server.state.managerDown = true;
+    await act(async () => { await readManager(); });
+    expect(useManager.getState().error).not.toBeNull();
+    server.state.managerDown = false;
+    const from = server.calls.length;
+    await pass(6000);
+    expect(server.api(from).filter((c) => c === "GET /api/ade/controller")).toHaveLength(1);
+    expect(useManager.getState().error).toBeNull();          // the word goes with the view that landed
+    const after = server.calls.length;
+    await pass(15000);
+    expect(server.api(after).filter((c) => c === "GET /api/ade/controller")).toEqual([]);   // read, and left again
+  });
+
+  it("read no view of the Manager where the summary stamps none: its routes answer this account nothing", async () => {
+    browser();
+    const server = shellServer({ manager: null });
+    render(<App />);
+    await pass(15000);
+    expect(server.calls.filter((c) => c === "GET /api/ade/controller")).toEqual([]);
   });
 
   it("are each list on its own from a server that has no summary, as before it", async () => {
@@ -340,16 +457,23 @@ describe("the page with its server out of reach", () => {
 });
 
 describe("the tab's title", () => {
-  it("counts the linked sessions' questions and requests to be linked, and the agents' runs waiting, with the rest", async () => {
+  it("says the one count: the linked sessions' questions and the agents' runs waiting with the rest, and no sum of its own", async () => {
     browser();
     const ask = { id: "a1", name: "Cloud planner", kind: "cloud", fingerprint: "f".repeat(32), asked_from: null, created_at: 1,
       expires_at: 2, session_ref: null, state: "pending" as const, hold_id: null, takes_effect_at: null, told: null, failed: null };
     const question = { seq: 4, time: "2026-10-09T03:21:00Z", kind: "question", from: "MacBook Pro", to: "owner", ref: null, text: "Push?", link_id: "L1" };
-    shellServer({ links: { links: [link()], questions: [question], public_url: "https://pp.example", asks: [ask] }, agentsWaiting: 2,
-      approvals: [{ id: "q1", command: "git push", state: "pending", created_at: 1 }] });
+    const quiet = link({ id: "L2", name: "Quiet", silent: true });
+    shellServer({
+      links: { links: [link(), quiet], questions: [question], public_url: "https://pp.example", asks: [ask] },
+      agentsWaiting: 2, approvals: [{ id: "q1", command: "git push", state: "pending", created_at: 1 }] });
     render(<App />);
     await pass(3000);
-    expect(document.title).toBe("(5) Proofpane Community");
+    // the number Approvals' badge says: a held command, a linked session's question and two runs. A request to be
+    // linked and a linked session gone silent are no terms of the one count: the Linked sessions' badge says them,
+    // with the question (the title summed the badges before the one count, those two among them)
+    expect(document.title).toBe("(4) Proofpane Community");
+    expect(screen.getByRole("button", { name: "Approvals, 4 waiting" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Linked sessions, 3 need/ })).toBeTruthy();
   });
 
   it("counts the linked sessions' open prompts, those to look at too, and their proposals, and Approvals' badge counts them with their questions", async () => {
@@ -655,7 +779,7 @@ describe("a closed session", () => {
   const rec = (id: string, task: string, more: Record<string, unknown> = {}) => ({ id, repo: "demo", program: "claude", task,
     base: null, branch: `pp/${id}`, created_at: 1, finished: null, running: false, exit_code: 0, ended_at: 2, chat: null, ...more });
 
-  it("is closed from the list: taken out of it, and the control view in its place, never another chosen by itself", async () => {
+  it("is closed from the list: taken out of it, and the Manager's home in its place, never another chosen by itself", async () => {
     browser();
     const server = shellServer({ ws: RUNNING, repos: [{ name: "demo" }],
       sessions: [rec("aaaaaaaaaaaa", "First"), rec("bbbbbbbbbbbb", "Second", { running: true })] });
@@ -668,9 +792,10 @@ describe("a closed session", () => {
     expect(server.calls).toContain("POST /api/ade/workspace/sessions/bbbbbbbbbbbb/close");
     expect(within(list()).queryByText("Second")).toBeNull();
     expect(within(list()).getByText("First")).toBeTruthy();
-    // the page chooses none by itself: the main panel is the control view
+    // the page chooses none by itself: the main panel is the Manager's home, where the app opens
     expect(useStore.getState().selected).toBeNull();
-    expect(within(main()).getByRole("region", { name: "The control view" })).toBeTruthy();
+    expect(within(main()).getByRole("region", { name: "Step 1: your accounts" })).toBeTruthy();
+    expect(within(main()).queryByRole("region", { name: "The control view" })).toBeNull();
   });
 
   it("is found by the palette, and opening it there puts it back in the list", async () => {
@@ -780,6 +905,10 @@ describe("the strip that says Claude Code is not signed in in the workspace", ()
       claude: { installed: true, signed_in: false } });
     render(<App />);
     await pass(2000);
+    // not over the path's steps, whose step 1 says the same of the account beside its own Sign in
+    expect(within(main()).getByRole("region", { name: "Step 1: your accounts" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in to Claude" })).toBeNull();
+    await toControl();
     const button = await vi.waitFor(() => screen.getByRole("button", { name: "Sign in to Claude" }), { timeout: 15000 });
     expect(button.parentElement!.textContent).toMatch(/Claude Code is not signed in in this workspace/);
     // nor anything that keeps its words on one line or cuts them: a class, or a height set in a style
@@ -792,6 +921,39 @@ describe("the strip that says Claude Code is not signed in in the workspace", ()
     expect(useStore.getState().connectionsOpen).toBe(true);
   });
 
+  it("is not drawn while the Manager's view is first read: it would come and go with that read", async () => {
+    browser();
+    shellServer({ ws: { enabled: true, allowed: true, provider: "fly", running: true, made: true } });
+    // the view's first read is still under way
+    let land = () => {};
+    vi.spyOn(ControllerApi, "view").mockImplementation(() => new Promise((answer) => {
+      land = () => answer({ controller: null, requests: [], requirements: [], other_sessions: [], questions: [],
+        decisions: [], holder: null });
+    }));
+    render(<App />);
+    await pass(2000);
+    act(() => { useStore.setState({ claude: { installed: true, signed_in: false } }); });   // as its read lands first
+    expect(within(main()).getByLabelText("Reading the Manager")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in to Claude" })).toBeNull();
+    // the read lands: the path's step 1 shows, which says the same of the account
+    await act(async () => { land(); });
+    await pass(500);
+    expect(within(main()).getByRole("region", { name: "Step 1: your accounts" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in to Claude" })).toBeNull();
+  });
+
+  it("stands over the home that says the Manager could not be read: no step is there to say it", async () => {
+    browser();
+    shellServer({ ws: { enabled: true, allowed: true, provider: "fly", running: true, made: true },
+      claude: { installed: true, signed_in: false }, managerDown: true });
+    render(<App />);
+    await pass(2000);
+    expect(within(main()).getByRole("region", { name: "The Manager could not be read" })).toBeTruthy();
+    const button = await vi.waitFor(() => screen.getByRole("button", { name: "Sign in to Claude" }),
+      { timeout: 15000 });
+    expect(button.parentElement!.textContent).toMatch(/Claude Code is not signed in in this workspace/);
+  });
+
   it("names the account new sessions start on where one other than the default is chosen", async () => {
     browser();
     const row = { id: "a2", name: "Work", created_at: null, sessions: 0, status: null, usage: null };
@@ -800,6 +962,7 @@ describe("the strip that says Claude Code is not signed in in the workspace", ()
       accounts: { claude: { active: "a2", accounts: [row] }, codex: { active: "default", accounts: [] } } });
     render(<App />);
     await pass(2000);
+    await toControl();
     const button = await vi.waitFor(() => screen.getByRole("button", { name: "Sign in to Claude" }), { timeout: 15000 });
     await vi.waitFor(() => expect(button.parentElement!.textContent)
       .toMatch(/The Claude account new sessions start on, Work, is not signed in, so they cannot start on it\./),

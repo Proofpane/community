@@ -9,7 +9,8 @@ import { useStore } from "../store";
 import { ConfirmIt, type Change } from "./AccountDialog";
 import { AccountRecord, mismatchWords } from "./AgentTask";
 import { Modal } from "./Modal";
-import { closedHere, RiskTerms, TERMS_IN_FLOW, untilClosedHere } from "./RiskTerms";
+import { closedHere, RiskCut, RiskTerms, TERMS_IN_FLOW, untilClosedHere } from "./RiskTerms";
+import { InfoButton } from "./path/parts";
 import { AgentBadge } from "./bits";
 import { clock, dayTime } from "../when";
 
@@ -229,10 +230,14 @@ type Acts = ReturnType<typeof useAccountActions>;
  *  workspace (`hostedOwn`), and never removed. An account the workspace no longer lists (`a.row` missing) has the
  *  line and nothing to act on; while the store has not read the workspace's list at all (`listed` false), that is
  *  what its line says instead. */
-function AccountLine({ kind, a, active, signIns, hostedOwn, listed = true, busy, armed, setArmed, act, signIn, lead, tail, children }: {
+function AccountLine({ kind, a, active, signIns, hostedOwn, listed = true, busy, armed, setArmed, act, signIn, lead, tail, children, short, alone }: {
   kind: AccountKind; a: TaskAccount; active: boolean; signIns: SessionRecord[]; hostedOwn: boolean; listed?: boolean;
   busy: string; armed: string; setArmed: Dispatch<SetStateAction<string>>; act: Acts["act"]; signIn: Acts["signIn"];
   lead?: ReactNode; tail?: ReactNode; children?: ReactNode;
+  /** the path's step 1: the line's name, its sign-in in words and Sign in; the circle, the windows, Sign out and
+   *  Remove are Connections'. `alone`: the program's only account, its own, which the step does not name again
+   *  under its program's name (the email its start reported still stands, where its sign-in does not say it) */
+  short?: boolean; alone?: boolean;
 }) {
   const row = a.row;
   const signedIn = row?.status?.signed_in === true;
@@ -253,7 +258,7 @@ function AccountLine({ kind, a, active, signIns, hostedOwn, listed = true, busy,
     <>
       <div className="flex items-center gap-2">
         {lead}
-        {row ? (
+        {short ? null : row ? (
           <button role="radio" aria-checked={active} aria-label={`New ${LABEL[kind]} sessions start on ${row.name}`}
             className={`flex-none ${active ? "text-accent" : "text-muted hover:text-fg"}`} disabled={!!busy}
             title={active ? "New sessions start on this account" : "Start new sessions on this account"}
@@ -265,21 +270,24 @@ function AccountLine({ kind, a, active, signIns, hostedOwn, listed = true, busy,
           {/* the email its start reported, which tasks' relays know it by, beside its name wherever the sign-in's own
               words under it do not say it already (not read, signed out, gone, or signed in as another address): a
               held or confirmed account is named by its email however its sign-in reads now */}
-          <div className="truncate text-[12.5px] font-medium">
-            {a.name}{reported && reported !== signedInAs && <span className="font-normal text-muted"> · {reported}</span>}
-          </div>
+          {short && alone ? (reported && reported !== signedInAs
+            ? <div className="truncate text-[12.5px] font-medium">{reported}</div> : null) : (
+            <div className="truncate text-[12.5px] font-medium">
+              {a.name}{reported && reported !== signedInAs && <span className="font-normal text-muted"> · {reported}</span>}
+            </div>
+          )}
           <div className="truncate text-[11.5px] text-muted">
             {row ? accountWords(kind, row) : listed ? "No longer in the workspace" : "The workspace's accounts are not read yet"}
           </div>
         </div>
-        {row && <Windows usage={row.usage} />}
+        {row && !short && <Windows usage={row.usage} />}
         {row && signedOut && (
           <button className="btn btn-sm" disabled={!!busy} onClick={() => void act(`in-${row.id}`, () => signIn(row.id, signing?.id))}
             title={signing ? "Start its sign-in again, in place of the one waiting" : undefined}>
             {busy === `in-${row.id}` ? <Loader2 size={12} className="animate-spin" /> : null} {signing ? "Start again" : "Sign in"}
           </button>
         )}
-        {row && signedIn && (row.id !== "default" || hostedOwn) && (
+        {row && !short && signedIn && (row.id !== "default" || hostedOwn) && (
           // the workspace's own sign-in, which new sessions start on until another account is chosen for them (the
           // circle): its sign-out takes a second press, as Remove does; another account's is one
           <button className={`icon-btn ${armed === `out-${row.id}` ? "text-fail" : ""}`} disabled={!!busy}
@@ -297,7 +305,7 @@ function AccountLine({ kind, a, active, signIns, hostedOwn, listed = true, busy,
               void act(`out-${row.id}`, () => Api.accountSignOut(row.id, kind));
             }}><LogOut size={13} /></button>
         )}
-        {row && row.id !== "default" && row.sessions === 0 && (
+        {row && !short && row.id !== "default" && row.sessions === 0 && (
           <button className={`icon-btn ${armed === row.id ? "text-fail" : ""}`} disabled={!!busy}
             title={armed === row.id ? "Click again to remove it" : `Remove ${row.name}: signed out, and its folder in the workspace removed`}
             aria-label={armed === row.id ? `Click again to remove ${row.name}` : `Remove ${row.name}`}
@@ -324,11 +332,30 @@ function AccountLine({ kind, a, active, signIns, hostedOwn, listed = true, busy,
   );
 }
 
+/** What the tasks' relay does where the deployment has it on: said in the note over Connections' list, and on the
+ *  path behind the relay's state where an account is added. */
+const RELAY_MOVES = "when an account runs out of room, a task goes on on the next of its group";
+/** The path's own line where a second Claude Code account is added (the design's section 3): the brief's rule to its
+ *  end. And the state of the deployment's relay, as the task list's settings give it. */
+export const NO_LANE_BY_ITSELF = "The Manager never puts a lane on it by itself to go past one account's limits.";
+export const relayState = (on: boolean) => `This deployment's relay: ${on ? "on" : "off"}`;
+
 /** Adding an account: a name, then its sign-in started at once. Adding a Claude Code account is risk point 6: its text
  *  opens over the form each time the form opens, and the form works with it open. */
-function AddAccount({ kind, busy, act, signIn }: { kind: AccountKind; busy: string; act: Acts["act"]; signIn: Acts["signIn"] }) {
+function AddAccount({ kind, busy, act, signIn, short }: {
+  kind: AccountKind; busy: string; act: Acts["act"]; signIn: Acts["signIn"]; short?: boolean;
+}) {
   const [name, setName] = useState("");
   const [adding, setAdding] = useState(false);
+  // on the path, the state of the deployment's relay is said where a Claude Code account is added: read as the form
+  // opens, from the task list's settings, and left unsaid where it cannot be read
+  const [relayOn, setRelayOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!adding || !short || kind !== "claude") return;
+    let live = true;
+    Api.tasks().then((r) => { if (live) setRelayOn(r?.settings?.relay === true); }, () => {});
+    return () => { live = false; };
+  }, [adding, short, kind]);
   const add = () => act("add", async () => {
     const made = await Api.addAccount(kind, name.trim());
     setName(""); setAdding(false);
@@ -337,7 +364,8 @@ function AddAccount({ kind, busy, act, signIn }: { kind: AccountKind; busy: stri
   if (!adding) {
     return (
       <button className="btn btn-sm mt-2" disabled={!!busy} onClick={() => { setAdding(true); setName(""); }}>
-        <Plus size={12} /> Add a {LABEL[kind]} account
+        <Plus size={12} /> {short ? <>Add another<span className="sr-only"> {LABEL[kind]} account</span></>
+          : `Add a ${LABEL[kind]} account`}
       </button>
     );
   }
@@ -349,8 +377,27 @@ function AddAccount({ kind, busy, act, signIn }: { kind: AccountKind; busy: stri
         <button className="btn btn-sm btn-primary" disabled={!name.trim() || !!busy}>{busy === "add" ? <Loader2 size={12} className="animate-spin" /> : null} Add and sign in</button>
         <button type="button" className="btn btn-sm" onClick={() => setAdding(false)}>Cancel</button>
       </form>
-      {/* made with the form, so the text opens each time the form does, and goes with it */}
-      {kind === "claude" && <RiskTerms point={6} kind="control" open />}
+      {/* made with the form, so the text opens each time the form does, and goes with it; on the path its cut
+          stands in sight with the relay's, the texts behind their i's */}
+      {kind === "claude" && !short && <RiskTerms point={6} kind="control" open />}
+      {kind === "claude" && short && (
+        <div className="mt-2 space-y-1.5">
+          <RiskCut point={2} names={["several"]} />
+          {/* the path's own line, the brief's rule to its end, and the state of the deployment's relay */}
+          <p className="px-1 text-[12.5px] text-fg-dim">{NO_LANE_BY_ITSELF}</p>
+          {relayOn !== null && (
+            <div className="flex items-center gap-1.5 px-1 text-[12.5px] text-fg-dim">
+              <span>{relayState(relayOn)}</span>
+              {relayOn && (
+                <InfoButton label="More about the relay" title="The relay among your accounts" side="left">
+                  <p>The relay is on: {RELAY_MOVES}.</p>
+                </InfoButton>
+              )}
+            </div>
+          )}
+          <RiskCut point={6} names={["own"]} />
+        </div>
+      )}
     </div>
   );
 }
@@ -359,7 +406,7 @@ const ACCOUNTS_NOTE = "Each account signs in on its own and keeps its own conver
 
 /** One program's accounts, where tasks do not run on them (Codex's): its own ("Default") and the ones added, each as
  *  one AccountLine, the one new sessions start on chosen among them; adding one; removing one no session runs on. */
-export function AccountRows({ kind }: { kind: AccountKind }) {
+export function AccountRows({ kind, short }: { kind: AccountKind; short?: boolean }) {
   const view = useStore((s) => s.accounts?.[kind]);
   const signIns = useStore((s) => s.signIns);
   const hostedOwn = useStore((s) => ownSignOutHere(s.ws?.provider));
@@ -368,17 +415,19 @@ export function AccountRows({ kind }: { kind: AccountKind }) {
   const { busy, armed, setArmed, error, act, signIn } = acts;
   return (
     <div>
-      <div className="mb-1.5 text-[11.5px] font-medium text-muted">Accounts</div>
-      <ul className="divide-y divide-line rounded-md border border-line" role="radiogroup" aria-label={`The ${LABEL[kind]} account new sessions start on`}>
+      {!short && <div className="mb-1.5 text-[11.5px] font-medium text-muted">Accounts</div>}
+      <ul className="divide-y divide-line rounded-md border border-line" role={short ? undefined : "radiogroup"}
+        aria-label={short ? `Your ${LABEL[kind]} accounts` : `The ${LABEL[kind]} account new sessions start on`}>
         {view.accounts.map((row) => (
           <li key={row.id} className="px-2.5 py-2">
             <AccountLine kind={kind} a={{ account: row.id, name: row.name, row }} active={row.id === view.active} signIns={signIns}
-              hostedOwn={hostedOwn} busy={busy} armed={armed} setArmed={setArmed} act={act} signIn={signIn} />
+              hostedOwn={hostedOwn} busy={busy} armed={armed} setArmed={setArmed} act={act} signIn={signIn} short={short}
+              alone={view.accounts.length === 1 && row.id === "default"} />
           </li>
         ))}
       </ul>
-      <AddAccount kind={kind} busy={busy} act={act} signIn={signIn} />
-      <p className="mt-1.5 text-[11.5px] text-faint">{ACCOUNTS_NOTE}</p>
+      <AddAccount kind={kind} busy={busy} act={act} signIn={signIn} short={short} />
+      {!short && <p className="mt-1.5 text-[11.5px] text-faint">{ACCOUNTS_NOTE}</p>}
       {error && <div className="mt-1.5 text-[12px] text-fail">{error}</div>}
     </div>
   );
@@ -436,6 +485,10 @@ const SEAT_PLANS = ["Claude Team", "Claude Enterprise"];
 // field it is dropped on does not take as text
 const ORDER_TYPE = "application/x-proofpane-account";
 const ASKED = "Is this account yours? Use only your own accounts here, never a colleague's.";
+// the path's step 1 asks the question alone: the rest of ASKED is risk point 6's cut, in sight at the step's foot
+export const ASKED_SHORT = "Is this account yours?";
+export const UNTIL_CONFIRMED = "Until you confirm it, and its wait after that ends, it is in no relay.";
+export const CONFIRM_NOTE = "Once confirmed, it waits before it joins your tasks' relay, and you can cancel it until then.";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** An account's group, from its kind: your personal plans, or its organisation's seats, Team or Enterprise. */
@@ -588,8 +641,11 @@ useStore.subscribe((s) => {
 /** What an account's frozen start reported of it, each field as it came, "none" where it gave none; and, where the read
  *  kept one, the orgId its `auth status` gave, which a confirmation names beside the report, so that a read that
  *  changed the orgId alone shows on the row too. */
-function Report({ report, orgId }: { report: IdentityReport; orgId?: string | null }) {
-  const fields: [string, string | null][] = [["Email", report.email], ["Organisation", report.organization], ["Plan", report.plan],
+/** `short` (the path's step 1): who the account is, the three an account is confirmed as (its email, its
+ *  organisation and its plan); how its program is signed in beside them is Connections'. */
+function Report({ report, orgId, short }: { report: IdentityReport; orgId?: string | null; short?: boolean }) {
+  const who: [string, string | null][] = [["Email", report.email], ["Organisation", report.organization], ["Plan", report.plan]];
+  const fields: [string, string | null][] = short ? who : [...who,
     ["Token source", report.token_source], ["Key source", report.api_key_source], ["Provider", report.api_provider]];
   if (orgId) fields.push(["Organisation id", orgId]);
   return (
@@ -626,7 +682,7 @@ export function taskAccountList(rows: AccountRow[] | null | undefined, owners: A
  *  (not read yet, or the read failed), the clause would say a move that is not made. */
 const relayNote = (relayOn: boolean | null) => "One row is one account: its sign-in, and what your tasks' relay knows of it. The filled circle marks the "
   + "account new sessions start on. The order is the relay's"
-  + (relayOn ? ": when an account runs out of room, a task goes on on the next of its group" : "") + "; drag a row to change it.";
+  + (relayOn ? `: ${RELAY_MOVES}` : "") + "; drag a row to change it.";
 
 /** Claude Code's accounts as one list, each row one account: its sign-in (AccountLine) and what tasks' relays know of
  *  it, in the relay's order, set by dragging or with Move up and Move down. One not yet confirmed is asked "Is this
@@ -644,7 +700,15 @@ const relayNote = (relayOn: boolean | null) => "One row is one account: its sign
  *  as Use to the limit is turned on: each every time, the control working with it open. Risk point 16's opens over the
  *  list as the page would first read an account by itself in this browser, and that read waits until the owner has
  *  closed it (termsClosed); a press of Read who it is never waits on it. */
-export function ClaudeAccounts() {
+export function ClaudeAccounts({ short, onOwners }: {
+  /** the path's step 1 (path/StepAccounts.tsx): the same rows and the same stops, short. What explains or tunes (the
+   *  relay's order and its switches, the windows, signing out, removing, the notes) stays in Connections; a risk
+   *  point's cut stands in sight at the confirmation where Connections opens its text whole; risk point 16 opens
+   *  whole in both */
+  short?: boolean;
+  /** each read of the app's rows for the accounts, as it lands: the step's Continue reads from them */
+  onOwners?: (owners: AccountOwnerView[]) => void;
+} = {}) {
   const view = useStore((s) => s.accounts?.claude);
   const signIns = useStore((s) => s.signIns);
   const hostedOwn = useStore((s) => ownSignOutHere(s.ws?.provider));
@@ -696,14 +760,22 @@ export function ClaudeAccounts() {
   // gives, is read as a relay not on, and throws nothing here
   const [relayOn, setRelayOn] = useState<boolean | null>(null);
   useEffect(() => {
+    if (short) return;              // the note it is read for is Connections' own: the path's step shows none
     let live = true;
     Api.tasks().then((r) => { if (live) setRelayOn(r?.settings?.relay === true); }, () => {});
     return () => { live = false; };
-  }, []);
+  }, [short]);
   const loading = useRef(false);
+  const told = useRef(onOwners);
+  told.current = onOwners;
   const load = useCallback(async () => {
     loading.current = true;
-    try { setOwners((await Api.taskAccounts()).accounts); setUnread(""); } catch (e) { setUnread(message(e)); } finally { loading.current = false; }
+    try {
+      const got = (await Api.taskAccounts()).accounts;
+      setOwners(got);
+      told.current?.(got);
+      setUnread("");
+    } catch (e) { setUnread(message(e)); } finally { loading.current = false; }
   }, []);
   const acts = useAccountActions("claude", load);
   // read at the start, and again after each read by itself, whichever mount of this list made it
@@ -790,8 +862,7 @@ export function ClaudeAccounts() {
     if (mount.press !== press) return;
     mount.press = null;
     setConfirming({ id: o.id, account: o.account, shown, change: { what: "task-account-own", id: o.id, label: `Confirming “${name}” as your own`,
-      action: "Confirm", subject: `task-account-own:${o.id}`, ways,
-      note: "Once confirmed, it waits before it joins your tasks' relay, and you can cancel it until then." } });
+      action: "Confirm", subject: `task-account-own:${o.id}`, ways, note: CONFIRM_NOTE } });
     delete entry().opening;
   };
   // a confirmation names what its row showed; where the account was read again since (409), it closes, the list is
@@ -832,6 +903,8 @@ export function ClaudeAccounts() {
   // another account confirmed, or waiting to join: this one would be a second in the relay (risk point 2)
   const second = (id: string) => (owners ?? []).some((o) => o.id !== id && (o.state === "confirmed" || o.state === "held"));
 
+  // an account on a Team's or an Enterprise's seat, by the plan its start reported
+  const seat = (o: AccountOwnerView | undefined) => SEAT_PLANS.includes(o?.report?.plan ?? "");
   // `item`'s own `asking` is its account's confirmation open; this is risk point 16's text open over the list
   const termsOpen = asking;
   const item = (a: TaskAccount) => {
@@ -839,12 +912,12 @@ export function ClaudeAccounts() {
     const at = o ? ids.indexOf(o.id) : -1;
     const asking = !!o && confirming?.id === o.id;
     const signedOut = a.row?.status?.signed_in === false;
-    const lead = o ? (
+    const lead = short ? null : o ? (
       <span draggable aria-hidden="true" title="Drag it to change the order" className="flex-none cursor-grab text-faint hover:text-fg"
         onDragStart={(e) => { setDragged(o.id); e.dataTransfer?.setData(ORDER_TYPE, o.id); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move"; }}
         onDragEnd={() => setDragged(null)}><GripVertical size={13} /></span>
     ) : <span className="w-[13px] flex-none" aria-hidden="true" />;
-    const tail = o ? (
+    const tail = o && !short ? (
       <>
         <button className="icon-btn !h-6 !w-6" disabled={!!busy || at === 0} aria-label={`Move ${a.name} up`} title="Move it up"
           onClick={() => order(o.id, at - 1)}><ArrowUp size={12} /></button>
@@ -857,8 +930,13 @@ export function ClaudeAccounts() {
         onDragOver={(e) => { if (o && dragged && dragged !== o.id) e.preventDefault(); }}
         onDrop={(e) => { e.preventDefault(); const from = dragged; setDragged(null); if (o && from) order(from, at); }}>
         <AccountLine kind="claude" a={a} active={!!a.row && a.row.id === view?.active} signIns={signIns} hostedOwn={hostedOwn} listed={!!view}
-          busy={busy} armed={armed} setArmed={setArmed} act={act} signIn={signIn} lead={lead} tail={tail}>
-          {o?.state === "confirmed" ? (
+          busy={busy} armed={armed} setArmed={setArmed} act={act} signIn={signIn} lead={lead} tail={tail} short={short}
+          alone={list.length === 1 && a.account === "default"}>
+          {o?.state === "confirmed" && short ? (
+            // the step's own word for an account that is the person's: its plan, its relay's switches and its
+            // windows are Connections'
+            <div className="mt-1 flex items-center gap-1.5 text-[12px] text-done"><Check size={13} aria-hidden /> Yours</div>
+          ) : o?.state === "confirmed" ? (
             <div className={`mt-1 pl-[21px] text-[11.5px] text-muted ${TERMS_IN_FLOW}`}>
               <div>{o.report?.plan ?? "No plan reported"} · {o.report?.organization ?? "no organisation"} · {groupWords(o)}</div>
               <div>Windows as last recorded: {windowsWords(o.windows)}</div>
@@ -878,7 +956,7 @@ export function ClaudeAccounts() {
               {(lifted[o.id] ?? 0) > 0 && <RiskTerms key={`limit-${lifted[o.id]}`} point={9} kind="control" open />}
             </div>
           ) : o?.state === "held" && !o.mismatch ? (
-            <div className="mt-1 flex items-center gap-2 pl-[21px] text-[12px]">
+            <div className={`mt-1 flex items-center gap-2 text-[12px] ${short ? "" : "pl-[21px]"}`}>
               <Hourglass size={12} className="flex-none text-wait" />
               <span className="min-w-0 flex-1 text-wait">{o.hold ? joinsWords(o.hold.takes_effect_at) : "It joins your tasks' relay when its wait ends."}</span>
               {o.hold && (
@@ -887,8 +965,8 @@ export function ClaudeAccounts() {
                 </button>
               )}
             </div>
-          ) : (
-            <div className="mt-1 pl-[21px] text-[12px]">
+          ) : short && signedOut && !o?.report ? null : (
+            <div className={`mt-1 text-[12px] ${short ? "" : "pl-[21px]"}`}>
               {o?.mismatch ? (
                 // a held one's wait is said after the mismatch, which decides it (waitEndsWords), as the New task form's
                 // pointer does: the two surfaces say the same of the same row
@@ -899,11 +977,21 @@ export function ClaudeAccounts() {
               ) : (
                 <>
                   {o?.state === "changed" && <div className="text-wait">Its identity changed since you confirmed it: it is in no relay until you confirm it again.</div>}
-                  <div className="font-medium">{ASKED}</div>
-                  {o?.state !== "changed" && <div className="text-muted">Until you confirm it, and its wait after that ends, it is in no relay.</div>}
+                  {short ? (
+                    // the question in sight; never a colleague's stands at the step's foot (risk point 6's cut), and
+                    // what the wait is waits behind this line's i
+                    <div className="flex items-center gap-1.5 font-medium">
+                      {ASKED_SHORT}
+                      <InfoButton label="More about confirming an account" title="Confirming an account as yours" side="left">
+                        <p>{UNTIL_CONFIRMED}</p>
+                        <p>{CONFIRM_NOTE}</p>
+                      </InfoButton>
+                    </div>
+                  ) : <div className="font-medium">{ASKED}</div>}
+                  {!short && o?.state !== "changed" && <div className="text-muted">{UNTIL_CONFIRMED}</div>}
                 </>
               )}
-              {o?.report && <Report report={o.report} orgId={o.org_id} />}
+              {o?.report && <Report report={o.report} orgId={o.org_id} short={short} />}
               {reading === a.account && (
                 <div className="mt-1 flex items-center gap-2 text-muted" role="status"><Loader2 size={12} className="animate-spin" /> Reading who it is from its start…</div>
               )}
@@ -917,7 +1005,8 @@ export function ClaudeAccounts() {
                     still open when the read's turn comes, the text closed, sets that read aside; one given before then
                     leaves it unmade, its account held */}
                 {o?.report && !o.mismatch && (
-                  <button className="btn btn-sm btn-primary" disabled={!!busy || asking || reading === a.account || (waiting.includes(a.account) && !termsOpen)} onClick={() => void ask(o, a.name)}>
+                  <button className="btn btn-sm btn-primary" disabled={!!busy || asking || reading === a.account || (waiting.includes(a.account) && !termsOpen)}
+                    onClick={() => void ask(o, short && list.length === 1 && a.account === "default" ? "Claude Code" : a.name)}>
                     {o.state === "changed" ? "Confirm again" : "Yes, it is mine"}
                   </button>
                 )}
@@ -934,7 +1023,7 @@ export function ClaudeAccounts() {
               </div>
               {/* read by itself at its sign-in only where the effect above reads one: in a hosted workspace, a row
                   not waiting to join */}
-              {signedOut && <div className="mt-1 text-muted">{hostedOwn && o?.state !== "held"
+              {signedOut && !short && <div className="mt-1 text-muted">{hostedOwn && o?.state !== "held"
                 ? "It is not signed in: sign it in, and who it is is then read by itself."
                 : "It is not signed in: sign it in, then read who it is."}</div>}
               {asking && confirming && (
@@ -942,8 +1031,17 @@ export function ClaudeAccounts() {
                 // under it, one under another, so neither covers the other
                 <div className={TERMS_IN_FLOW}>
                   <ConfirmIt key={confirming.id} change={confirming.change} onConfirmed={confirmed(confirming.id, confirming.shown)} onCancel={() => setConfirming(null)} />
-                  {second(confirming.id) && <RiskTerms point={2} kind="control" open />}
-                  <RiskTerms point={6} kind="control" open cases={SEAT_PLANS.includes(o?.report?.plan ?? "") ? ["seat"] : []} />
+                  {!short && second(confirming.id) && <RiskTerms point={2} kind="control" open />}
+                  {/* a seat of a Team or an Enterprise: the text whole on the path too, its seat's part with it,
+                      since no cut keeps that part's own caution (whose settings then run in the workspace) */}
+                  {(!short || seat(o)) && <RiskTerms point={6} kind="control" open cases={seat(o) ? ["seat"] : []} />}
+                  {/* on the path: each text's cut in sight, the text itself behind its i */}
+                  {short && (
+                    <div className="mt-2 space-y-1.5">
+                      {second(confirming.id) && <RiskCut point={2} names={["several"]} />}
+                      {!seat(o) && <RiskCut point={6} names={["own"]} />}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -955,8 +1053,8 @@ export function ClaudeAccounts() {
 
   return (
     <div>
-      <div className="mb-1 text-[11.5px] font-medium text-muted">Accounts</div>
-      <p className="mb-1.5 text-[11.5px] text-faint">{relayNote(relayOn)}</p>
+      {!short && <div className="mb-1 text-[11.5px] font-medium text-muted">Accounts</div>}
+      {!short && <p className="mb-1.5 text-[11.5px] text-faint">{relayNote(relayOn)}</p>}
       {/* risk point 16, over the accounts, in the page's flow: open while a read by itself waits on its close */}
       <div className={`relative ${TERMS_IN_FLOW}`}>
         <RiskTerms point={16} kind="before" open={asking} />
@@ -965,8 +1063,8 @@ export function ClaudeAccounts() {
       <ul className="divide-y divide-line rounded-md border border-line" aria-label="Your accounts for tasks, in the relay's order">
         {list.map(item)}
       </ul>
-      {view && <AddAccount kind="claude" busy={busy} act={act} signIn={signIn} />}
-      <p className="mt-1.5 text-[11.5px] text-faint">{ACCOUNTS_NOTE}</p>
+      {view && <AddAccount kind="claude" busy={busy} act={act} signIn={signIn} short={short} />}
+      {!short && <p className="mt-1.5 text-[11.5px] text-faint">{ACCOUNTS_NOTE}</p>}
       {error && <div role="alert" className="mt-1.5 text-[12px] text-fail">{error}</div>}
     </div>
   );

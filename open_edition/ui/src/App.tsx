@@ -1,13 +1,15 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { AppWindow, ArrowRightLeft, Bell, Bot, CalendarDays, CheckCheck, Circle, CopyPlus, Download, Eye, EyeOff, FileCheck2, GitMerge, GitPullRequest, Keyboard, KeyRound, Laptop, Loader2, Network, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Pencil, Play, Plug, Plus, Power, Radio, Scale, ScrollText, Search, Square, SquareKanban, Trash2, UserPlus, WifiOff, X } from "lucide-react";
-import { APP, Api, mayOfferSignOut, channelAlerts, chatStream, connectIdOf, DESKTOP, deviceCodeOf, linkWaiting, proposalAlerts, sendToTerminal, signInTakenBy, terminalLink, uploadFiles, whenSignedOut, type HistorySession, type ProofpaneStatus, type SessionRecord, type WorkspaceState } from "./api";
+import { APP, Api, mayOfferSignOut, channelAlerts, chatStream, connectIdOf, DESKTOP, deviceCodeOf, proposalAlerts, sendToTerminal, signInTakenBy, terminalLink, uploadFiles, whenSignedOut, type HistorySession, type ProofpaneStatus, type SessionRecord, type WorkspaceState } from "./api";
 import { activeId, place, savePlace } from "./places";
 import { menuBarSummary, useMenuBar } from "./menuBar";
 import { shortRef, useOffline, useStore, toSession, workspaceRuns } from "./store";
 import { Toasts } from "./components/Toasts";
 import { workspaceWords } from "./workspaceWords";
 import { useShellPoll } from "./shellPoll";
+import { managerSet, useManager } from "./managerView";
+import { reposKnown, sessionsWaiting, waits } from "./waits";
 import { pageNotify } from "./pageNotices";
 import { clock } from "./when";
 import { failedWords, startEach } from "./fanout";
@@ -62,6 +64,11 @@ const Shortcuts = lazy(() => import("./components/Shortcuts").then((m) => ({ def
 // the control view, the main panel's default where no session is open: its map draws calls with RunTree's
 // pieces, which carry the agents' API, so it loads as it is first shown, and is fetched ahead (AHEAD)
 const ControlView = lazy(() => import("./components/ControlView").then((m) => ({ default: m.ControlView })));
+// the Manager's home, the main panel's default where no session is open (the path's steps, then its conversation),
+// and its switches, behind its name in the title bar: each loads as it is first shown, the home fetched ahead
+const ManagerHome = lazy(() => import("./components/path/ManagerHome").then((m) => ({ default: m.ManagerHome })));
+const ManagerSwitches = lazy(() => import("./components/path/ManagerSwitches")
+  .then((m) => ({ default: m.ManagerSwitches })));
 import type { Again, NewSessionRequest } from "./components/NewSession";
 import { useDesignPicks } from "./designPicks";
 import { OpenIn, worktreeHere } from "./components/OpenIn";
@@ -75,7 +82,7 @@ export { HIDDEN_EVERY, whileHidden } from "./shellPoll";
 // Linked sessions, Approvals, a session's pull request buttons), so the first use is instant
 const AHEAD = [() => import("./components/CommandPalette"), () => import("./components/NewSession"),
   () => import("./components/Channel"), () => import("./components/Approvals"), () => import("./components/PullRequest"),
-  () => import("./components/ControlView")];
+  () => import("./components/ControlView"), () => import("./components/path/ManagerHome")];
 
 // whether the list of sessions is hidden on a computer, kept in this browser; a phone's list is a
 // drawer whatever this says
@@ -219,13 +226,38 @@ function Shell() {
     setTimeout(() => document.querySelector<HTMLElement>(hidden ? 'button[aria-label="Show the list of sessions"]'
       : 'aside button[aria-label="Hide the list of sessions"]')?.focus(), 0);
   }, []);
-  // the control view: no session open, which is where the main panel shows it
-  const toControl = useCallback(() => useStore.setState({ selected: null, panes: [] }), []);
+  // what the main panel shows where no session is open: the Manager's home (the path's steps until a Manager is
+  // set, its conversation after), which is where the app opens, or the control view, one tap away
+  const [home, setHome] = useState<"manager" | "control">("manager");
+  const toControl = useCallback(() => { setHome("control"); useStore.setState({ selected: null, panes: [] }); }, []);
+  // each press that asks for the Manager's home is counted: the home lets a step it kept by a refusal go at one
+  const [homeAsked, setHomeAsked] = useState(0);
+  const toManager = useCallback(() => {
+    setHome("manager");
+    setHomeAsked((n) => n + 1);
+    useStore.setState({ selected: null, panes: [] });
+  }, []);
+  // the Manager's switches, opened from its name in the title bar
+  const [switches, setSwitches] = useState(false);
 
   // Polling for what has no live stream (shellPoll.ts: the server's summary, and the lists whose stamps moved); the chat
   // stream below carries chats.
   const signedIn = !!st.user;
   useShellPoll(signedIn);
+  // the Manager's view as the page last read it (managerView.ts; the shell's poll reads it when the summary's stamp
+  // for it moved): the one count of what waits, the Manager's home and Approvals draw from it
+  const managerView = useManager((s) => s.view);
+  // the Manager's home needs the Manager's routes: on a server from before the Manager (its route's "Not Found") the
+  // main panel is as it was before the home. A first read that failed for any other reason is said in the home, with
+  // Retry; one that fails after a view was read leaves that view drawn, and each summary asks again until one lands
+  const managerHere = useManager((s) => !s.absent);
+  // whether the home has a Manager's view to show, set or to set up (one read, or the routes' answer that this
+  // account has none to read): where it has not, the home says so, and its button and the palette's line say no more
+  const managerRead = useManager((s) => s.view !== null || s.none);
+  // the home says that the view could not be read (a first read that failed): no step shows there
+  const managerFailed = useManager((s) => s.ready && s.view === null && !s.none && s.error !== null);
+  const managerWords = !managerRead ? "The Manager: not read just now"
+    : managerSet(managerView) ? "The Manager: its conversation and its lanes" : "The Manager: set it up";
 
   // in the desktop app, the place the window shows says whom it is signed in as, for its menu
   const email = st.user?.email;
@@ -302,6 +334,8 @@ function Shell() {
   // #channel the linked sessions, #account the account (the older page's link); #device=<code> (the tray's, or another
   // device's) the device pane with that code; #connect=<id> a request to connect an app, #apps Connected apps, and
   // #proposals a connected app's proposals (in Approvals); #agents the agents, #calendar their schedules' calendar;
+  // #control the control view, in the place of the Manager's home, where one stands (the workspace runs), and
+  // else the Manager's home;
   // #item=<seq> one item of the linked sessions' inbox, in Approvals (the apps' "Open it in your browser")
   useEffect(() => {
     if (!signedIn) return;
@@ -335,6 +369,16 @@ function Shell() {
       } else if (connectIdOf(h)) {
         setConnectId(connectIdOf(h));
         history.replaceState(null, "", location.pathname + location.search);
+      } else if (h === "#control") {
+        // the notices that say "Open the control view". One stands only while the workspace runs: where it does
+        // not (stopped, starting, none on this deployment) the link opens the Manager's home, which says what
+        // waits and carries the workspace's start, never the panel that offers a start alone. Until the
+        // workspace's state is read the link waits for it; where the state read is an old one (the page was
+        // hidden), the main panel falls back to the home by itself once the read lands (atHome, below)
+        const ws = useStore.getState().ws;
+        if (!ws) return;
+        if (workspaceRuns(ws)) toControl(); else toManager();
+        history.replaceState(null, "", location.pathname + location.search);
       } else if (h === "#agents") {
         openAgents();
         history.replaceState(null, "", location.pathname + location.search);
@@ -352,7 +396,10 @@ function Shell() {
     };
     follow();
     window.addEventListener("hashchange", follow);
-    const unsub = useStore.subscribe((st, prev) => { if (st.records !== prev.records) follow(); });
+    // again once the sessions are listed (a session's link) and once the workspace's state is read (#control)
+    const unsub = useStore.subscribe((st, prev) => {
+      if (st.records !== prev.records || (!prev.ws && st.ws)) follow();
+    });
     return () => { window.removeEventListener("hashchange", follow); unsub(); };
   }, [signedIn]);
 
@@ -432,7 +479,6 @@ function Shell() {
 
   const listed = useMemo(() => st.records.map((r) => toSession(r, st.accounts)), [st.records, st.accounts]);
   const byId = useMemo(() => new Map(st.records.map((r) => [r.id, r])), [st.records]);
-  const pendingAsks = st.records.reduce((n, r) => n + (r.chat?.asks?.length || 0) + (r.running && r.activity?.state === "waiting" ? 1 : 0), 0);
   const spent = st.records.reduce((n, r) => n + (r.chat?.cost || 0), 0);
   // a phone shows one session at a time; the list is a drawer
   const panes = phone ? (st.selected ? [st.selected] : []) : st.panes.length ? st.panes : st.selected ? [st.selected] : [];
@@ -473,22 +519,24 @@ function Shell() {
   // what needs the owner among the linked sessions: each silent one, each open question to the owner or to all, and
   // each request to be linked
   const channelWaiting = channelAlerts(st.links);
-  // what the linked sessions put in Approvals, the one list: their open prompts (those to look at too), their proposals
-  // and their questions to the owner; and of those, what channelWaiting does not count already. Their asks for more in
-  // a task's grant wait there too, counted with every grant ask in st.grantWidenings, not here
-  const linkedWaiting = linkWaiting(st.links);
-  const promptsAndProposals = (st.links?.prompts?.length ?? 0) + (st.links?.proposals?.length ?? 0);
+  // what waits for the person, counted once (waits.ts): Approvals' own count, and with it the Manager's questions, a
+  // go it waits for, a sub-goal's manager that needs them, a linked session's waiting and the agents' runs. The
+  // title bar's badge, the Manager's conversation and Approvals, the one list, say this number
+  const waiting = useMemo(() => waits({ records: st.records, approvals: st.approvals, sessionAsks: st.sessionAsks,
+    grantWidenings: st.grantWidenings, proposals: st.proposals, links: st.links, agentsWaiting: st.agentsWaiting,
+    repos: reposKnown(running, st.read.repos, st.repos.length) },
+  managerView), [st.records, st.approvals, st.sessionAsks, st.grantWidenings, st.proposals, st.links,
+    st.agentsWaiting, running, st.read.repos, st.repos.length, managerView]);
+  // the sessions that wait for the person by their own word: a lane's line says so of its session
+  const waitingSessions = useMemo(() => sessionsWaiting(st.records), [st.records]);
 
-  // The tab's title counts what waits for the person, as the title bar's badges do: the sessions that need them, the
-  // approvals and the asks, what connected apps proposed, the linked sessions' questions, prompts, proposals and
-  // requests to be linked, and the agents' runs waiting. A session that starts to need them, or a chat whose turn ends, is announced while the
-  // page is in the background (once notifications are allowed), in fixed words (pageNotices.ts): which session it is,
-  // and what it waits for, stay on the page.
+  // The tab's title says the one count of what waits for the person (waits.ts): the number the title bar's Approvals
+  // badge, the Manager's conversation and Approvals say, and no sum of its own. A session that starts to need them,
+  // or a chat whose turn ends, is announced while the page is in the background (once notifications are allowed), in
+  // fixed words (pageNotices.ts): which session it is, and what it waits for, stay on the page.
   const seen = useRef<Map<string, string>>(new Map());
   useEffect(() => {
-    const waiting = sessions.filter((s) => s.state === "waiting").length + st.approvals.length + st.sessionAsks.length
-      + st.grantWidenings.length + proposalsWaiting + channelWaiting + promptsAndProposals + st.agentsWaiting;
-    document.title = waiting ? `(${waiting}) Proofpane Community` : "Proofpane Community";
+    document.title = waiting.total ? `(${waiting.total}) Proofpane Community` : "Proofpane Community";
     const notify = typeof Notification !== "undefined" && Notification.permission === "granted" && document.visibilityState === "hidden";
     for (const s of sessions) {
       const before = seen.current.get(s.id);
@@ -498,7 +546,7 @@ function Shell() {
       }
       seen.current.set(s.id, s.state);
     }
-  }, [sessions, st.approvals.length, st.sessionAsks.length, st.grantWidenings.length, proposalsWaiting, channelWaiting, promptsAndProposals, st.agentsWaiting]);
+  }, [sessions, waiting.total]);
 
   // a new session an agent asks for, announced in fixed words as well, never the asking session's title, the
   // repository or the agent's words; not for the asks already waiting when the page opened
@@ -607,11 +655,45 @@ function Shell() {
         onClose={inDrawer ? () => setDrawer(false) : undefined}
         onHide={inDrawer ? undefined : () => hideList(true)}
         onControl={running ? away(toControl) : undefined}
-        control={running && panes.length === 0}
+        control={running && panes.length === 0 && !atHome}
+        onManager={managerHere && !refused ? away(toManager) : undefined}
+        manager={atHome}
+        managerSet={managerSet(managerView)}
+        managerRead={managerRead}
       />
     );
   };
+  // the Manager's home, where no session is open and the person has not gone to the control view: it stands whatever
+  // the workspace does (its step 1 carries the workspace's start; a linked session as the Manager needs none)
+  // An account the deployment keeps the workspace from (allowed false) has no home: the Manager's routes, and
+  // those that choose a linked session, refuse it, so the panel that says it has no workspace stands, as before.
+  const refused = !!st.ws?.enabled && st.ws.allowed === false;
+  // The control view stands only while the workspace runs: chosen, and the workspace stopped since (or a link
+  // followed on a state read before it stopped), the main panel falls back to the Manager's home, which says the
+  // workspace is stopped and carries its start; the control view comes back with the workspace
+  const atHome = (home === "manager" || !running) && managerHere && !refused && panes.length === 0;
   const main = !st.ws ? <Splash />
+    : atHome ? (
+      <ErrorBoundary what="The Manager">
+        <Suspense fallback={<Splash />}>
+          <ManagerHome
+            offered={offered}
+            detail={st.ws.detail}
+            waiting={waiting.total}
+            onApprovals={() => setApprovalsOpen(true)}
+            repository={waiting.repository}
+            onRepository={() => setCloneOpen(true)}
+            onOpenSession={(id) => st.select(id)}
+            known={(id) => byId.has(id)}
+            waitingSessions={waitingSessions}
+            onControl={running ? toControl : undefined}
+            onLink={linkMac}
+            onSwitches={() => setSwitches(true)}
+            again={homeAsked}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    )
     : !offered ? <NoWorkspace detail={st.ws.detail} macLinked={macLinked} onLink={linkMac} />
     : !running ? <WorkspaceOff ws={st.ws} onStart={st.startWorkspace} macLinked={macLinked} onLink={linkMac} />
     : null;
@@ -621,7 +703,9 @@ function Shell() {
       <TitleBar
         workspace={!st.ws ? null : !offered ? false : { provider: (st.ws.provider as "fly" | "local") || "fly",
           running: !!st.ws.running && !st.ws.starting, made: st.ws.made, starting: !!st.ws.starting, region: st.ws.region }}
-        pendingApprovals={pendingAsks + st.approvals.length + st.sessionAsks.length + st.grantWidenings.length + proposalsWaiting + linkedWaiting}
+        pendingApprovals={waiting.total}
+        manager={managerSet(managerView) && managerView?.controller
+          ? { state: managerView.controller.state, onOpen: () => setSwitches(true) } : undefined}
         spentTodayUsd={spent > 0 ? spent : undefined}   /* the chats' own estimates, summed */
         account={st.user.email}
         onSearch={() => setPalette("go")}
@@ -650,7 +734,11 @@ function Shell() {
         onSignOut={mayOfferSignOut() ? st.signOut : undefined}   /* never the desktop app's window onto this Mac */
       />
       <Offline />
-      {running && st.claude?.installed && st.claude.signed_in === false && (
+      {/* not over the path's steps, whose step 1 says the same of the account, with its sign-in, nor while the
+          view is first read (it would come and go with that read); over the panel that says the Manager could not
+          be read, where no step says it */}
+      {running && st.claude?.installed && st.claude.signed_in === false
+        && !(atHome && !managerFailed && !managerSet(managerView)) && (
         <ClaudeSignInBanner account={(() => {
           const v = st.accounts?.claude;
           return v && v.active !== "default" ? v.accounts.find((a) => a.id === v.active)?.name : undefined;
@@ -791,9 +879,17 @@ function Shell() {
       )}
       {timesOpen && <TimeSettings onClose={() => setTimesOpen(false)} />}
       {approvalsOpen && (
-        <Approvals records={st.records} requests={st.approvals} sessionAsks={st.sessionAsks} proposals={st.proposals} grantWidenings={st.grantWidenings} item={itemShown ?? undefined} onClose={() => { setApprovalsOpen(false); setItemShown(null); }} onOpen={(id) => { setApprovalsOpen(false); setItemShown(null); st.select(id); }} />
+        <Approvals records={st.records} requests={st.approvals} sessionAsks={st.sessionAsks} proposals={st.proposals} grantWidenings={st.grantWidenings} item={itemShown ?? undefined} waits={waiting}
+          onChannel={() => { setApprovalsOpen(false); setItemShown(null); openChannel(); }}
+          onAgents={offered ? () => { setApprovalsOpen(false); setItemShown(null); openAgents(); } : undefined}
+          onRepository={() => { setApprovalsOpen(false); setItemShown(null); setCloneOpen(true); }}
+          onClose={() => { setApprovalsOpen(false); setItemShown(null); }} onOpen={(id) => { setApprovalsOpen(false); setItemShown(null); st.select(id); }} />
       )}
       {connections && <Connections onClose={() => setConnections(false)} />}
+      {switches && (
+        <ManagerSwitches onClose={() => setSwitches(false)} onOpenSession={(id) => st.select(id)} onLink={linkMac}
+          onControl={running ? toControl : undefined} />
+      )}
       {shipping && byId.get(shipping) && (
         <ShipDialog
           rec={byId.get(shipping)!}
@@ -828,7 +924,9 @@ function Shell() {
             // what needs the workspace is offered while it runs; while it does not, starting it comes first
             ...(running ? [{ id: "new", label: "New session", icon: <Plus size={14} />, hint: "⌘N", run: () => setNewFor(null) }]
               : offered && !st.ws?.starting ? [{ id: "start-ws", label: "Start the workspace", icon: <Power size={14} />, run: () => void st.startWorkspace() }] : []),
-            ...(running && panes.length > 0 ? [{ id: "control", label: "Control view: every session and its agents, on a map", icon: <Network size={14} />, run: toControl }] : []),
+            ...(running && (panes.length > 0 || atHome) ? [{ id: "control", label: "Control view: every session and its agents, on a map", icon: <Network size={14} />, run: toControl }] : []),
+            ...(managerHere && !refused && !atHome ? [{ id: "manager", label: managerWords,
+              icon: <Bot size={14} />, run: toManager }] : []),
             ...(!phone ? [{ id: "list", label: listHidden ? "Show the list of sessions" : "Hide the list of sessions",
               icon: listHidden ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />, run: () => hideList(!listHidden) }] : []),
             { id: "channel", label: "Linked sessions: your machines and their Claude Code sessions, by repository, and the sessions linked to talk", icon: <Radio size={14} />, run: openChannel },
@@ -1262,7 +1360,7 @@ export function Empty(props: {
   const next = steps.findIndex((x) => !x.done && !x.aside && !(x.optional && x.done === null));
   if (props.hasRepos && props.hasSessions) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto px-6 py-8 text-center">
+      <div className="flex min-h-full flex-col items-center justify-center gap-4 px-6 py-8 text-center">
         <Logo size={34} />
         <div>
           <div className="text-[15px] font-semibold">Pick a session, or start one</div>
@@ -1273,8 +1371,11 @@ export function Empty(props: {
       </div>
     );
   }
+  // As tall as the room it has, and taller where its steps need it: it grows, and the view it stands in scrolls.
+  // A box of a fixed height that centred its steps and scrolled by itself cut their head off wherever they were
+  // taller than it, the heading with them, as on a phone under the Manager's panel (the later list's 571).
   return (
-    <div className="flex h-full items-center justify-center overflow-y-auto px-6 py-8">
+    <div className="flex min-h-full items-center justify-center px-6 py-8">
       <div className="w-full max-w-[520px]">
         <div className="mb-5 flex items-center gap-3">
           <Logo size={30} />

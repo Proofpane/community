@@ -4,7 +4,7 @@ import type { Match } from "./search";
 import type { TerminalLink } from "./components/TerminalPane";
 import type { ChatDelta } from "./live";
 import { confirmPresence } from "./presence";
-import { activeId, moveHosted, placeToken, setActive, setPlaceToken, signedOut, place, LOCAL } from "./places";
+import { activeId, hostLabel, moveHosted, placeToken, setActive, setPlaceToken, signedOut, place, LOCAL } from "./places";
 
 /** What the phone shows when it asks for the person before a chat's tool call is allowed (presence.ts). */
 export const ALLOW_TOOL_CALL = "Allow the agent's tool call";
@@ -20,6 +20,14 @@ export const PHONE = import.meta.env.MODE === "phone";
 export const DESKTOP = import.meta.env.MODE === "desktop";
 /** Built into an app (phone or desktop), so its server is one it is told of, never the page's own. */
 export const APP = PHONE || DESKTOP;
+
+/** The host to name where the page says where a signature is made: the deployment's public address, which every
+ *  signature covers, where the server has said it (`publicUrl`, from the Linked sessions' answer); until then the
+ *  app's server's, or the page's own in a browser, where server() is empty. For words alone (the Manager's
+ *  panel's, Linked sessions'): a command the page shows takes the server's answer, never this
+ *  (tests/test_ade_link_page.py). */
+export const signingHost = (publicUrl?: string | null): string =>
+  hostLabel(publicUrl || server() || window.location.origin);
 
 /** The server the app talks to: "" for the page's own (the browser), in the phone app the address the person gave at
  *  sign-in, kept on the device, and in the desktop app the server of the place the window shows. */
@@ -1008,7 +1016,8 @@ export function linkGrantAsks(widenings: GrantWideningView[] | null | undefined,
 }
 
 /** The lists the page's shell keeps, each read again when the summary's stamp for it moves. */
-export type Stamped = "sessions" | "repos" | "approvals" | "proposals" | "asks" | "links" | "history";
+/** `manager` is the Manager's view (managerView.ts), read as a list is: again when its stamp moved. */
+export type Stamped = "sessions" | "repos" | "approvals" | "proposals" | "asks" | "links" | "history" | "manager";
 
 /** What the page's shell shows, in one read (the server's ade/summary.py): the workspace's state (null, with why, when
  *  its provider could not say); the counts the title bar's badges show (proposals as the badge counts them, null with
@@ -1088,7 +1097,14 @@ export interface AccountRecordEntry { seq: number; kind: "attempt" | "crossing" 
 export interface AccountRecordView { task_id: string; agent_id: string; repo_address: string | null; branch: string; title: string | null; deleted_at: number | null; record_days: number | null; entries: AccountRecordEntry[] }
 export interface RiskPartView { case: string | null; text: string }
 export interface RiskQuotationView { id: string; case: string | null; source: string; section: string | null; address: string; source_date: string | null; read_on: string | null; words: string | null; unread: string | null }
-export interface RiskTextView { point: number; title: string; design: RiskPartView[]; quotations: RiskQuotationView[]; unread: boolean; digest: string }
+/** A cut of a text: a part of its own words, word for word, that the page keeps in sight where it shows a cut
+ *  of the text (risk_texts.CUTS); under `case` as a part is. */
+export interface RiskCutView { case: string | null; name: string; text: string }
+/** `cuts` is absent from an app that serves none: its texts are then opened whole, as before. */
+export interface RiskTextView {
+  point: number; title: string; design: RiskPartView[]; quotations: RiskQuotationView[]; unread: boolean;
+  digest: string; cuts?: RiskCutView[];
+}
 export interface RiskTextsView { texts: RiskTextView[] }
 
 /** A step as the New task form and an edit send it: its objective, and the command that checks it, or none. */

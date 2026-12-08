@@ -2,14 +2,13 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, ArrowLeft, AtSign, Check, Cloud, Copy, ExternalLink, Hourglass, KeyRound, Laptop, Link2, Loader2, Lock, MessagesSquare, MoreHorizontal, MoveRight, Pause, Play, Power, Radio, RefreshCw, Send, WifiOff, X } from "lucide-react";
-import { api, Api, ApiError, APP, server, type HistorySession, type HistoryTalk, type LinkAsk, type LinkEvent, type LinkMove, type LinkView, type StorageOption } from "../api";
-import { useE2E, useE2EStore, type E2EState } from "../e2e";
+import { api, Api, APP, ApiError, signingHost, type HistorySession, type HistoryTalk, type LinkAsk, type LinkEvent, type LinkMove, type LinkView, type StorageOption } from "../api";
+import { isSealed, useE2E, useE2EStore, type E2EState } from "../e2e";
 import { E2EApi } from "../e2eKeys";
-import { confirmWays, kindName, MOVE_LIFE, passkeysHere, prepareSigned, signPrepared, textDigest, type Prepared, type Signed, type SignedPurpose } from "../passkey";
+import { confirmWays, kindName, MOVE_LIFE, prepareSigned, signPrepared, signsHere, textDigest, type Prepared, type Signed, type SignedPurpose } from "../passkey";
 import { APPROVE, backupEligible, DEVICE_BOUND_KINDS, GUARD_OPEN, holdsStep, kindsWords, NO_BACKUP, PAGE_TRUST, phoneTakeOf, readsAsApprove, sameAllowance, stepOf, type PhoneTake, type Step, type StepKind } from "../phoneTake";
 import { SignedBy, SignOnMac, useKnownPasskeys, useSignerPaired } from "./SignOnMac";
 import type { SignedFacts } from "../secondScreen";
-import { hostLabel } from "../places";
 import { useOffline, useStore } from "../store";
 import { useMedia } from "../useMedia";
 import { codePoint, DRAWN_OVER, HIDDEN, SECRET_SHAPES, visible } from "../textRules";
@@ -28,6 +27,7 @@ import { KEEP } from "./StorageChoice";
 import { OutLink } from "./OutLink";
 import { EncryptedBar, eventShown, eventSlotOf, InClear, KeptClear, rowSealed, SealWords, ShownText, talkRefOf, talkShown, talkSlotOf, Unlock, useAccount, useOpened, useShownRows, type Seal, type Shown } from "./Sealed";
 import { PromptCard, ProposalCard } from "./LinkInbox";
+import { PressGoal } from "./PressGoal";
 import { ConnectorLinks, useConnectorLinks } from "./ConnectorLinks";
 import { SigningWindow } from "./SigningWindow";
 import { LAST_MINUTE_WORDS, sendInWindow, sendRefusal, windowOf, WindowSendError } from "../signWindow";
@@ -91,9 +91,18 @@ export function ago(iso?: string, now = Date.now()): string {
   return t === "now" ? "just now" : t ? `${t} ago` : "";
 }
 
-/** Signing works where the account's passkeys do: a browser at the server's own address. */
-export const signsHere = () => !APP && passkeysHere;
-export const SIGN_ELSEWHERE = () => `Commands are signed with one of your passkeys, which work only in a browser at ${hostLabel(server())}: send them from there.`;
+/** Signing works where the account's passkeys do: a browser at the server's own address (passkey.ts's). */
+export { signsHere };
+// The address is api.ts's signingHost: the app's server's, or the page's own in a browser (this file never names
+// the page's own address itself: its commands take the server's answer alone). An app's pages sign
+// nothing, so its words name a browser at that address; a browser at it that offers no passkey (an old one, or a
+// page not served securely) is told so, in the Manager's panel's words for the same state: the sentence for an app
+// would send it to where it is
+export const SIGN_ELSEWHERE = () => (APP
+  ? `Commands are signed with one of your passkeys, which work only in a browser at ${signingHost(useStore.getState().links?.public_url)}: `
+    + "send them from there."
+  : "Commands are signed with one of your passkeys, which this browser does not offer: send them from a browser "
+    + `that does, at ${signingHost(useStore.getState().links?.public_url)}.`);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The text rules the server holds commands to, said before signing rather than after, on the text as it will be
@@ -2470,6 +2479,8 @@ export interface Said {
   question?: boolean;
   /** a prompt the session reported or a proposal it made: shown as its card (LinkInbox.tsx), answered there while open */
   item?: "prompt" | "proposal";
+  /** a note of the owner's words that came sealed and the page opened: a goal made of it sends the words opened */
+  opened?: boolean;
 }
 
 const PART = /^\((\d+) of (\d+)\) /;
@@ -2543,7 +2554,7 @@ export function conversation(events: LinkEvent[], name: string, you = `You, in $
       continue;
     }
     let said: Said | null = null;
-    if (ev.mirror === "owner") said = { ...base, who: "you", head: you, mirror: "owner" };
+    if (ev.mirror === "owner") said = { ...base, who: "you", head: you, mirror: "owner", ...(words.ok && isSealed(ev.text) ? { opened: true } : {}) };
     else if (ev.mirror === "session") said = { ...base, who: "it", head: name, markdown: true, mirror: "session" };
     else if (ev.mirror === "info") said = { ...base, who: "info", head: "", mirror: "info" };
     else if (ev.mirror === "step") said = { ...base, who: "step", head: "", mirror: "step" };
@@ -2920,7 +2931,7 @@ export function Conversation({ l, onBack, onClose, narrow = false }: { l: LinkVi
             return <div key={saidKey(s)} className="mb-3">{card}</div>;
           }
           const q = s.question ? asked.get(s.seq) : undefined;
-          return <SaidRow key={saidKey(s)} s={s} queued={queued} stepSaid={i === stepAt} after={q && <QuestionActions q={q} linkId={l.id} words={eventShown(q, l.id, account, opener)}
+          return <SaidRow key={saidKey(s)} s={s} queued={queued} stepSaid={i === stepAt} press after={q && <QuestionActions q={q} linkId={l.id} words={eventShown(q, l.id, account, opener)}
             onSending={sendingFrom(`answer:${q.seq}`)} onSent={load} />} />;
         })}
         {Object.entries(sending).map(([from, words]) => (
@@ -3429,7 +3440,11 @@ export function SessionConversation({ s, onBack, onClose, onTalk, narrow = false
   );
 }
 
-function SaidRow({ s, after, queued = QUEUED_SAID, stepSaid = false }: { s: Said; after?: ReactNode; queued?: string; stepSaid?: boolean }) {
+function SaidRow({ s, after, queued = QUEUED_SAID, stepSaid = false, press = false }: {
+  s: Said; after?: ReactNode; queued?: string; stepSaid?: boolean;
+  /** a linked session's own note (ade_link_events): the owner's words there may be made a goal (PressGoal.tsx) */
+  press?: boolean;
+}) {
   const when = <span title={full(s.time)}>{dayTime(s.time)}</span>;
   // a message that came sealed and is not shown says where it stands in its place; Unlock is offered above the list
   const words = (shown: ReactNode) => (s.seal ? <SealWords seal={s.seal} unlock={false} /> : shown);
@@ -3456,6 +3471,10 @@ function SaidRow({ s, after, queued = QUEUED_SAID, stepSaid = false }: { s: Said
           <span title={s.mirror === "owner" ? "As the session's mirror reports what you typed there" : "Signed with one of your passkeys"}>{s.head}</span> · {when}
         </div>
         <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-xl rounded-br-sm bg-active px-3 py-2 text-[12.5px] text-fg">{words(visible(s.text))}</div>
+        {/* a note of its own, whole: not a live round's item, nor one joined from numbered parts, nor sealed unopened */}
+        {press && s.mirror === "owner" && s.sub === undefined && s.part === undefined && !s.seal && (
+          <PressGoal seq={s.seq} text={s.text} opened={!!s.opened} />
+        )}
       </div>
     );
   }

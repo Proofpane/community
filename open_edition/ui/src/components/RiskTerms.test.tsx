@@ -3,7 +3,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RiskTextView } from "../api";
 import { useStore } from "../store";
-import { closedHere, forgetPage, RiskTerms, settleFirstVisit, untilClosedHere } from "./RiskTerms";
+import { closedHere, forgetPage, RiskCut, RiskTerms, settleFirstVisit, untilClosedHere } from "./RiskTerms";
 
 const DAY = 24 * 3600;
 
@@ -545,5 +545,162 @@ describe("a text the page's own act waits on (kind \"before\", risk point 16's)"
     expect(closedHere(16, "u1")).toBe(true);                             // this page keeps it
     forgetPage();
     expect(closedHere(16, "u1")).toBe(false);                            // the next one does not
+  });
+});
+
+// ---- a cut of the text, in sight ------------------------------------------------------------------------------------
+
+// two texts with their cuts, as the app serves them: each cut a part of the text's own words
+const ownText: RiskTextView = {
+  point: 6, title: "Adding a Claude Code account",
+  design: [
+    { case: null, text: "Use only your own accounts here, never a colleague's. The workspace cannot tell whose "
+      + "account a folder holds." },
+    { case: "seat", text: "If this organisation has its own settings, their hooks run in your workspace." },
+  ],
+  quotations: [{
+    id: "sharing", case: null, source: "Consumer Terms of Service", section: "2",
+    address: "https://terms.example/consumer", source_date: "Effective October 8, 2025", read_on: "2026-11-27",
+    words: "You may not share your Account.", unread: null,
+  }],
+  unread: false, digest: "e".repeat(64),
+  cuts: [{ case: null, name: "own", text: "Use only your own accounts here, never a colleague's." }],
+};
+const continueText: RiskTextView = {
+  point: 17, title: "Continuing a session in a new one",
+  design: [
+    { case: null, text: "The new session starts from the commit. It gets none of this session's conversation; "
+      + "only names." },
+    { case: "other_account", text: "Several accounts in turn. Continuing a session on another of your accounts "
+      + "is your choice." },
+    { case: "codex", text: "OpenAI's terms were not read for this." },
+  ],
+  quotations: [],
+  unread: false, digest: "f".repeat(64),
+  cuts: [
+    { case: null, name: "conversation", text: "It gets none of this session's conversation" },
+    { case: "other_account", name: "choice", text: "Continuing a session on another of your accounts is your choice." },
+    { case: "codex", name: "whole", text: "OpenAI's terms were not read for this." },
+  ],
+};
+const OWN = "Use only your own accounts here, never a colleague's.";
+const OWN_TERMS = "The terms: Adding a Claude Code account";
+
+describe("a cut of a risk point's text, kept in sight", () => {
+  beforeEach(() => { served = [relayText(), ownText, continueText, readText]; });
+
+  it("shows the text's own cut once the texts are read, and opens the whole text at a tap on its i", async () => {
+    const pressed = vi.fn();
+    render(<div><button onClick={pressed}>Sign in</button><RiskCut point={6} /></div>);
+    expect(screen.getByText("Reading the terms at this point\u2026")).toBeTruthy();    // its words are the texts'
+    expect(await screen.findByText(OWN)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();                      // in sight, and nothing opened by itself
+    // the control beside it works with the text never opened
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(pressed).toHaveBeenCalledTimes(1);
+    const i = screen.getByRole("button", { name: OWN_TERMS });
+    expect(i.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(i);
+    const terms = await screen.findByRole("dialog", { name: "Terms: Adding a Claude Code account" });
+    expect(i.getAttribute("aria-expanded")).toBe("true");
+    expect(terms.getAttribute("aria-modal")).toBe("false");
+    // the text itself, whole: its own words past the cut, marked as the design's, and its quoted clause with its source
+    expect(within(terms).getByText(/The workspace cannot tell whose account a folder holds\./)).toBeTruthy();
+    expect(within(terms).getByText("This design's words, not a quotation")).toBeTruthy();
+    expect(within(terms).getByText(/You may not share your Account\./)).toBeTruthy();
+    expect(within(terms).queryByText(/their hooks run in your workspace/)).toBeNull();    // a case not named here
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));     // and with it open
+    expect(pressed).toHaveBeenCalledTimes(2);
+    fireEvent.click(within(terms).getByRole("button", { name: "Close the terms" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText(OWN)).toBeTruthy();                           // the cut stays in sight
+    fireEvent.click(i);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });                         // Escape closes it, as a control's text
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onlyReadTexts()).toBe(true);                                   // nothing of an opening is sent or kept
+    expect(Object.keys(localStorage)).toEqual([]);
+  });
+
+  it("shows a case's cut only where the case is named, and only the cuts named where some are", async () => {
+    const { rerender } = render(<RiskCut point={17} />);
+    expect(await screen.findByText("It gets none of this session's conversation")).toBeTruthy();
+    expect(screen.queryByText(/is your choice/)).toBeNull();
+    expect(screen.queryByText(/OpenAI's terms/)).toBeNull();
+    rerender(<RiskCut point={17} cases={["other_account"]} />);
+    expect(screen.getByText("Continuing a session on another of your accounts is your choice.")).toBeTruthy();
+    expect(screen.getByText("It gets none of this session's conversation")).toBeTruthy();
+    expect(screen.queryByText(/OpenAI's terms/)).toBeNull();
+    rerender(<RiskCut point={17} cases={["other_account", "codex"]} names={["whole"]} />);
+    expect(screen.getByText("OpenAI's terms were not read for this.")).toBeTruthy();
+    expect(screen.queryByText(/is your choice/)).toBeNull();
+    expect(screen.queryByText(/none of this session's conversation/)).toBeNull();
+    // opened, the text shows the parts of the cases named, as a control's text does
+    fireEvent.click(screen.getByRole("button", { name: "The terms: Continuing a session in a new one" }));
+    const terms = screen.getByRole("dialog");
+    expect(within(terms).getByText(/Several accounts in turn\./)).toBeTruthy();
+    expect(within(terms).getByText(/starts from the commit/)).toBeTruthy();
+  });
+
+  it("stands with the text's title where no cut applies, and says so where the texts cannot be read", async () => {
+    // point 2 as an app that serves no cuts gives it: opened whole from its title
+    const { unmount } = render(<RiskCut point={2} />);
+    expect(await screen.findByText("The relay among your accounts")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "The terms: The relay among your accounts" }));
+    expect(within(screen.getByRole("dialog")).getByText(/Several of your accounts in turn/)).toBeTruthy();
+    unmount();
+    forgetPage();
+    down = true;
+    render(<RiskCut point={6} />);
+    expect(await screen.findByText("The terms at this point could not be read just now.")).toBeTruthy();
+    expect(screen.queryByText(OWN)).toBeNull();                 // never words of the page's own in their place
+  });
+
+  it("opens as a sheet from the foot on a phone, closed by a tap beside it", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 767px)", media: query, addEventListener: () => {}, removeEventListener: () => {},
+    }));
+    render(<RiskCut point={6} />);
+    await screen.findByText(OWN);
+    fireEvent.click(screen.getByRole("button", { name: OWN_TERMS }));
+    const terms = screen.getByRole("dialog");
+    const sheet = terms.parentElement!.parentElement!;
+    expect(sheet.classList.contains("fixed")).toBe(true);
+    expect(sheet.classList.contains("items-end")).toBe(true);
+    expect(within(terms).getByText(/The workspace cannot tell/)).toBeTruthy();
+    fireEvent.click(terms);                                               // a tap on the text keeps it
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(sheet);                                               // one beside it closes it
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText(OWN)).toBeTruthy();
+  });
+
+  it("opens in the page's flow on a computer where it is told to, brought into sight; over the page else", async () => {
+    const proto = Element.prototype as { scrollIntoView?: unknown };
+    const had = Object.prototype.hasOwnProperty.call(proto, "scrollIntoView");
+    const was = proto.scrollIntoView;
+    const seen = vi.fn();
+    proto.scrollIntoView = seen;
+    try {
+      const { unmount } = render(<RiskCut point={6} flow />);
+      await screen.findByText(OWN);
+      expect(seen).not.toHaveBeenCalled();                                // closed, the page is not moved
+      fireEvent.click(screen.getByRole("button", { name: OWN_TERMS }));
+      const terms = screen.getByRole("dialog");
+      // the text is the next part of the page under its cut, no box over it: the page grows, and scrolls to it
+      expect(terms.parentElement!.className).toContain("[&>[role=dialog]]:static");
+      expect(terms.parentElement!.className).not.toContain("bottom-full");
+      expect(seen).toHaveBeenCalledWith({ block: "nearest" });
+      unmount();
+      seen.mockClear();
+      render(<RiskCut point={6} above />);
+      fireEvent.click(await screen.findByRole("button", { name: OWN_TERMS }));
+      const over = screen.getByRole("dialog");
+      expect(over.parentElement!.className).toContain("bottom-full");     // above its cut, over the page
+      expect(over.parentElement!.className).not.toContain(":static");
+      expect(seen).not.toHaveBeenCalled();
+    } finally {
+      if (had) proto.scrollIntoView = was; else delete proto.scrollIntoView;
+    }
   });
 });
