@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from conftest import signed_up
+from conftest import serve_the_app, signed_up
 from connector_fixtures import connected
 from fido_fixtures import add_hardware
 from fido_fixtures import maker, metadata  # noqa: F401  (fixtures)
@@ -1075,16 +1075,7 @@ def test_the_sweep_compacts_at_once_and_then_again_and_a_failure_never_stops_it(
 
 
 def test_serving_the_app_starts_the_sweep(monkeypatch):
-    from fastapi.testclient import TestClient
-    from proofpane_open import main
-    started = []
-    monkeypatch.setattr(main.ade_e2e_keys, "start", lambda every=None: started.append(every))
-    monkeypatch.setattr(main.ade_push, "start", lambda every=None: None)
-    monkeypatch.setattr(main.ade_moves, "start", lambda every=None: None)
-    monkeypatch.setattr(main.account_delete, "start", lambda every=None: None)     # its round opens later tests' stores
-    with TestClient(main.app):
-        pass
-    assert started == [None]
+    assert serve_the_app(monkeypatch, ("ade_e2e_keys", "start")) == [((), {})]
 
 
 # ---- the changes held while encryption is on -------------------------------------------------------------------------

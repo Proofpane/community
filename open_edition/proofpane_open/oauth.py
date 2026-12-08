@@ -1119,8 +1119,9 @@ def prune(now=None):
 
 
 def start(every=PRUNE_EVERY):
-    """Run prune in a thread of this process, every `every` seconds, while it serves (the app's lifespan; the tests,
-    which never enter it, call prune themselves)."""
+    """Run prune in a thread of this process, every `every` seconds, while it serves (the app's lifespan, which a test
+    enters in its own process only with this start replaced, through tests/conftest.py's serve_the_app; the tests call
+    prune themselves)."""
     def loop():
         while True:
             time.sleep(every)

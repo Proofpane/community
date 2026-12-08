@@ -465,7 +465,8 @@ def round_once(now=None):
 
 def start(every=ROUND_EVERY):
     """The deletion's own round every `every` seconds, in a thread of this process while it serves (the app's
-    lifespan; the tests, which never enter it, call round_once themselves)."""
+    lifespan, which a test enters in its own process only with this start replaced, through tests/conftest.py's
+    serve_the_app; the tests call round_once themselves)."""
     def loop():
         while True:
             time.sleep(every)

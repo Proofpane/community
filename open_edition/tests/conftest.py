@@ -918,6 +918,47 @@ def signed_up(client, email=ADMIN, password="correct horse battery"):
     return {"Authorization": "Bearer " + r.json()["token"]}
 
 
+LIFESPAN_START = re.compile(r"\b(\w+)\.(start\w*)\(")      # name.start...( in the text of main._lifespan's source
+
+
+def serve_the_app(monkeypatch, subject):
+    """Enter the app's lifespan once, through TestClient, with each start named by a match of LIFESPAN_START in the text
+    of its source replaced by a stand-in that starts nothing and notes its arguments once they bind to the real start's
+    signature, with Signature.bind and not bind_partial: arguments the real start does not take, and a required one
+    left out, raise TypeError. A real start's thread would outlive the test: the usage sweep's (ade_link_usage.start),
+    for one, opens at once and then every 60 seconds the store of whichever test runs then, or /data where
+    OPEN_EDITION_DATA is unset. Returns the calls noted for the start that `subject` names up to the moment TestClient's
+    block is entered, when the app serves, each as its positional and keyword arguments as written, with no default
+    filled in; `subject` is a pair of the module's name in main and the start's name, and must be among those matched.
+    Fails where any of those starts is called after that moment, as the server stops for one, whether or not it was
+    called before then, and where a thread is alive after the lifespan that was not before it."""
+    import inspect
+    from fastapi.testclient import TestClient
+    from proofpane_open import main
+    starts = sorted(set(LIFESPAN_START.findall(inspect.getsource(main._lifespan))))
+    assert subject in starts, starts
+    noted = {start: [] for start in starts}
+
+    def stand_in(real, calls):
+        bind = inspect.signature(real).bind
+
+        def start(*args, **kwargs):
+            bind(*args, **kwargs)
+            calls.append((args, kwargs))
+        return start
+    for module, name in starts:
+        real = getattr(getattr(main, module), name)
+        monkeypatch.setattr(getattr(main, module), name, stand_in(real, noted[module, name]))
+    before = set(threading.enumerate())
+    with TestClient(main.app):
+        served = {start: list(calls) for start, calls in noted.items()}
+    left = sorted(thread.name for thread in threading.enumerate() if thread not in before)
+    assert left == [], f"threads alive after the app's lifespan that were not alive before it: {left}"
+    late = {start: calls[len(served[start]):] for start, calls in noted.items() if calls != served[start]}
+    assert late == {}, f"starts called after the lifespan's yield: {late}"
+    return served[subject]
+
+
 DIFF = """diff --git a/src/app.py b/src/app.py
 index 1111111..2222222 100644
 --- a/src/app.py

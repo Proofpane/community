@@ -8,7 +8,7 @@ import types
 
 import pytest
 
-from conftest import signed_up
+from conftest import serve_the_app, signed_up
 from connector_fixtures import allowed, exchange
 from proofpane_open import oauth, store
 
@@ -167,14 +167,4 @@ def test_the_prune_runs_on_a_timer_in_a_daemon_thread_and_outlives_a_failing_rou
 
 
 def test_serving_the_app_starts_the_prune(monkeypatch):
-    from fastapi.testclient import TestClient
-    from proofpane_open import main
-    started = []
-    monkeypatch.setattr(main.oauth, "start", lambda every=None: started.append(every))
-    monkeypatch.setattr(main.ade_push, "start", lambda every=None: None)
-    monkeypatch.setattr(main.ade_moves, "start", lambda every=None: None)
-    monkeypatch.setattr(main.ade_e2e_keys, "start", lambda every=None: None)
-    monkeypatch.setattr(main.account_delete, "start", lambda every=None: None)     # its round opens later tests' stores
-    with TestClient(main.app):
-        pass
-    assert started == [None]
+    assert serve_the_app(monkeypatch, ("oauth", "start")) == [((), {})]

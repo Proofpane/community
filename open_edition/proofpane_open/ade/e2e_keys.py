@@ -2780,9 +2780,10 @@ def compact_soon():
 
 def start(every=COMPACT_EVERY):
     """Run compact_if_due in a thread of this process, at once and then every `every` seconds, while it serves (the
-    app's lifespan; the tests, which never enter it, call it themselves): a compaction a reader kept from completing,
-    one that failed, or one the process stopped before, is done then. It asks first whether this server does ML-KEM
-    (e2e.ready), so that answer is the one found at start."""
+    app's lifespan, which a test enters in its own process only with this start replaced, through tests/conftest.py's
+    serve_the_app; the tests call compact_if_due themselves): a compaction a reader kept from completing, one that
+    failed, or one the process stopped before, is done then. It asks first whether this server does ML-KEM (e2e.ready),
+    so that answer is the one found at start."""
     e2e.ready()
 
     def loop():

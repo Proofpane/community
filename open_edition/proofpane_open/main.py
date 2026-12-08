@@ -68,8 +68,9 @@ oauth.check_config()  # and with the connector on at a public address that is no
 
 @asynccontextmanager
 async def _lifespan(app):
-    # the ADE's notifier (ade/push.py) runs in this process while it serves; tests, which never enter the lifespan,
-    # start none
+    # a test that enters the lifespan in its own process has each start below replaced first with one that starts
+    # nothing (tests/conftest.py's serve_the_app); the first is the ADE's notifier (ade/push.py), which
+    # OPEN_EDITION_ADE_PUSH_EVERY=0 turns off
     ade_push.start()
     ade_moves.start()           # what time bounds of the moves into the workspace (ade/moves.py)
     ade_link_usage.start()      # the linked sessions' usage that waits to go to each account's Proofpane, and

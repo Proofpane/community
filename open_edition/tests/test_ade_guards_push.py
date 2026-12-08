@@ -15,7 +15,7 @@ import types
 import pytest
 from cryptography.hazmat.primitives import serialization
 
-from conftest import ADMIN, signed_up
+from conftest import ADMIN, serve_the_app, signed_up
 from proofpane_open.ade import approvals, ledger, push
 from test_ade_push import FCM, NOW, Device, PushService, items
 
@@ -198,17 +198,7 @@ def test_the_notifier_runs_rounds_in_a_daemon_thread_and_outlives_a_failing_roun
 
 
 def test_serving_the_app_starts_the_notifier(monkeypatch):
-    from fastapi.testclient import TestClient
-    from proofpane_open import main
-    started = []
-    monkeypatch.setattr(main.ade_push, "start", lambda every=None: started.append(every))
-    # the compaction sweep (ade/e2e_keys.py) is tested apart: no thread of it runs on after this test
-    monkeypatch.setattr(main.ade_e2e_keys, "start", lambda every=None: None)
-    # nor of the account deletion's round (account_delete.py), which would open later tests' stores
-    monkeypatch.setattr(main.account_delete, "start", lambda every=None: None)
-    with TestClient(main.app):
-        pass
-    assert started == [None]
+    assert serve_the_app(monkeypatch, ("ade_push", "start")) == [((), {})]
 
 
 PROBE = r'''"use strict";

@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from conftest import ADMIN, signed_up
+from conftest import ADMIN, serve_the_app, signed_up
 from proofpane_open import account_delete, store
 from proofpane_open.ade import fly_provider, holds, moves, push
 from test_account_delete import me, place, word
@@ -412,21 +412,7 @@ def test_the_fly_cleanup_waits_for_a_start_holding_the_accounts_lock(fly, client
 
 
 def test_the_apps_lifespan_starts_the_deletions_own_round(monkeypatch):
-    import asyncio
-    from proofpane_open import main
-    started = []
-    for module, name in ((main.ade_push, "start"), (main.ade_moves, "start"), (main.ade_link_usage, "start"),
-                         (main.ade_e2e_keys, "start"), (main.oauth, "start"), (main.fido_mds, "start"),
-                         (main.ade_workspaces, "start"), (main.ade_workspaces, "shutdown")):
-        monkeypatch.setattr(module, name, lambda *a, **k: None)
-    monkeypatch.setattr(main.ade_workspaces, "provider", lambda: None)
-    monkeypatch.setattr(account_delete, "start", lambda *a, **k: started.append("round"))
-
-    async def serve_once():
-        async with main._lifespan(main.app):
-            pass
-    asyncio.run(serve_once())
-    assert started == ["round"]
+    assert serve_the_app(monkeypatch, ("account_delete", "start")) == [((), {})]
 
 
 def test_a_starts_save_after_the_deletion_keeps_the_fly_ids_it_carries(fly, client, quiet, monkeypatch):  # noqa: F811

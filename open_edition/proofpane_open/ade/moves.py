@@ -940,7 +940,8 @@ def sweep(now=None):
 
 def start(every=SWEEP_EVERY):
     """Run sweep in a thread of this process, at once and then every `every` seconds, while it serves (the app's
-    lifespan; the tests, which never enter it, call sweep themselves)."""
+    lifespan, which a test enters in its own process only with this start replaced, through tests/conftest.py's
+    serve_the_app; the tests call sweep themselves)."""
     def loop():
         while True:
             try:

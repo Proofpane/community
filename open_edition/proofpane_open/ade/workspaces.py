@@ -103,7 +103,8 @@ def for_user(user):
 
 def start():
     """What the provider runs beside the app while it serves: the fly provider's spending meter. Called from the
-    app's lifespan, so tests, which never enter it, start none."""
+    app's lifespan, which a test enters in its own process only with this start replaced, through
+    tests/conftest.py's serve_the_app."""
     if provider_name() == "fly":
         from . import fly_provider
         fly_provider.start_meter()
